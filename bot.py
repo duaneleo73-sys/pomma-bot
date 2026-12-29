@@ -57,6 +57,24 @@ def save_state(name: str, data):
     (STATE_DIR / f"{safe}.json").write_text(json.dumps(data, indent=2))
 
 
+MESSAGE_CHANGE_LIMIT = 25
+message_changes = load_state("message_changes", {})
+if not isinstance(message_changes, dict):
+    message_changes = {}
+
+
+def record_message_change(guild_id, entry):
+    rows = message_changes.setdefault(str(guild_id), [])
+    if not isinstance(rows, list):
+        rows = message_changes[str(guild_id)] = []
+    rows.append(entry)
+    del rows[:-MESSAGE_CHANGE_LIMIT]
+    try:
+        save_state("message_changes", message_changes)
+    except OSError:
+        traceback.print_exc()
+
+
 async def mcp_call(server: str, tool: str, args=None) -> str:
     return await mcp.call_tool(server, tool, args or {})
 
@@ -474,6 +492,19 @@ def keyword_parse(t: str):
         return "clear_history", {}
     if re.fullmatch(r"(?:list |show )?(?:my )?(?:skills|playbooks)", t):
         return "skills", {}
+    mm = re.fullmatch(
+        r"(?:show|list|tell me|what are|what were)(?: me)?(?: the)?"
+        r"(?: (?:last|latest|recent|newest))? "
+        r"(edited|modified|changed|deleted|removed)"
+        r"(?:(?:/|\s+(?:and|or)\s*)(edited|modified|changed|deleted|removed))? messages?",
+        t,
+    )
+    if mm:
+        if mm.group(2):
+            kind = "all"
+        else:
+            kind = "edited" if mm.group(1) in ("edited", "modified", "changed") else "deleted"
+        return "message_changes", {"kind": kind}
     mm = re.fullmatch(r"(?:forget|delete|remove) (?:the )?(?:skill|playbook) (.+)", t)
     if mm:
         return "remove_skill", {"name": mm.group(1)}
@@ -3026,6 +3057,34 @@ async def act_clear_history(msg, **_):
     return "Memory cleared."
 
 
+async def act_message_changes(msg, kind="all", **_):
+    rows = message_changes.get(str(msg.guild.id), [])
+    if kind != "all":
+        rows = [entry for entry in rows if entry.get("type") == kind]
+    rows = sorted(rows, key=lambda entry: entry.get("at", 0), reverse=True)[:5]
+    if not rows:
+        return f"I haven't recorded any {kind if kind != 'all' else 'edited or deleted'} messages in this server yet."
+
+    def safe_text(value):
+        value = discord.utils.escape_markdown(str(value or "(empty)"))
+        value = discord.utils.escape_mentions(value)
+        return re.sub(r"\s+", " ", value)[:140]
+
+    lines = []
+    for entry in rows:
+        channel_id = entry.get("channel_id")
+        channel = f"<#{channel_id}>" if channel_id else safe_text(entry.get("channel", "unknown channel"))
+        lines.append(
+            f"**{entry.get('type', 'message').title()}** · <t:{int(entry.get('at', 0))}:R> · "
+            f"{channel} · {safe_text(entry.get('author', 'unknown author'))}"
+        )
+        if entry.get("type") == "edited":
+            lines.append(f"Before: {safe_text(entry.get('before'))}\nAfter: {safe_text(entry.get('after'))}")
+        else:
+            lines.append(f"Content: {safe_text(entry.get('content', 'Text unavailable (message was not cached).'))}")
+    return "Recent message changes:\n" + "\n".join(lines)
+
+
 ACTIONS["antinuke"] = act_antinuke
 ACTIONS["antinuke_mode"] = act_antinuke_mode
 ACTIONS["setup_quarantine"] = act_setup_quarantine
@@ -3278,6 +3337,7 @@ ACTIONS["mcp_use"] = act_mcp_use
 ACTIONS["honeypot"] = act_honeypot
 ACTIONS["history"] = act_history
 ACTIONS["clear_history"] = act_clear_history
+ACTIONS["message_changes"] = act_message_changes
 ACTIONS["systems"] = act_systems
 ACTIONS["remove_system"] = act_remove_system
 
@@ -3499,6 +3559,80 @@ async def agent(msg: discord.Message, request: str) -> str:
 
 
 # =============================================================== events ====
+def record_deleted_message(message):
+    guild = getattr(message, "guild", None)
+    author = getattr(message, "author", None)
+    if guild is None or author is None or getattr(author, "bot", False):
+        return
+    content = getattr(message, "content", "") or "(no text; possibly an attachment or embed)"
+    record_message_change(guild.id, {
+        "type": "deleted",
+        "at": int(time.time()),
+        "message_id": message.id,
+        "channel_id": message.channel.id,
+        "author_id": author.id,
+        "author": str(author),
+        "content": content[:1200],
+    })
+
+
+@client.event
+async def on_message_delete(message):
+    record_deleted_message(message)
+
+
+@client.event
+async def on_raw_message_delete(payload):
+    if payload.guild_id is None or payload.cached_message is not None:
+        return
+    record_message_change(payload.guild_id, {
+        "type": "deleted",
+        "at": int(time.time()),
+        "message_id": payload.message_id,
+        "channel_id": payload.channel_id,
+        "author": "unknown author",
+        "content": "Text unavailable (message was not cached).",
+    })
+
+
+@client.event
+async def on_bulk_message_delete(messages):
+    for message in messages:
+        record_deleted_message(message)
+
+
+@client.event
+async def on_raw_bulk_message_delete(payload):
+    if payload.guild_id is None:
+        return
+    cached_ids = {message.id for message in payload.cached_messages}
+    for message_id in payload.message_ids - cached_ids:
+        record_message_change(payload.guild_id, {
+            "type": "deleted",
+            "at": int(time.time()),
+            "message_id": message_id,
+            "channel_id": payload.channel_id,
+            "author": "unknown author",
+            "content": "Text unavailable (message was not cached).",
+        })
+
+
+@client.event
+async def on_message_edit(before, after):
+    if not after.guild or after.author.bot or before.content == after.content:
+        return
+    record_message_change(after.guild.id, {
+        "type": "edited",
+        "at": int(time.time()),
+        "message_id": after.id,
+        "channel_id": after.channel.id,
+        "author_id": after.author.id,
+        "author": str(after.author),
+        "before": (before.content or "(empty)")[:1200],
+        "after": (after.content or "(empty)")[:1200],
+    })
+
+
 @client.event
 async def on_ready():
     mode = (" -> ".join(f"{p['model']}" + (f"/{p['code_model']}" if p["code_model"] else "")
@@ -3551,7 +3685,8 @@ START_TIME = time.time()
 SETTINGS_FILE = Path(__file__).parent / "settings.json"
 META = ("history", "clear_history", "systems", "ping", "remove_system",
         "skills", "save_skill", "add_skill", "remove_skill",
-        "security_status", "whitelist_list", "quarantined_list", "backup_info", "mcp_list", "mcp_tools")
+        "security_status", "whitelist_list", "quarantined_list", "backup_info", "mcp_list", "mcp_tools",
+        "message_changes")
 
 
 class Ctx:
@@ -4605,7 +4740,7 @@ async def s_commands(i: discord.Interaction):
         "**Talk to it:** `/listen` turns on replies to your messages until `/dontlisten`; type `listen <request>` or use `/ask` for one request. `/demote @member` moves someone down one safe rank.\n"
         "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
         "**Setup:** `/setup` per-server moderation scopes, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
-        "**Sessions:** `/sessions` recent commands, `/history` command history\n"
+        "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"
         "**More systems:** `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
         "**MCP:** `/mcp` (list, reload, tools, add, remove), `listen mcp add <name> <command or url>`, `listen mcp call <server>.<tool> {json}`\n"
         "**Risky actions:** `/approve` `/deny` `/approvals` (when it asks first)\n"
