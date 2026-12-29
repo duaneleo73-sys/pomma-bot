@@ -184,6 +184,36 @@ class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
         for message in messages:
             message.delete.assert_awaited_once()
         user.timeout.assert_awaited_once()
+        success_log = namespace["sec_log"].await_args.args[2]
+        self.assertIn("deleted 3/3", success_log)
+        self.assertIn("timed out 30m", success_log)
+
+        timeout_error = bot.discord.HTTPException(
+            types.SimpleNamespace(status=403, reason="Forbidden"), "Forbidden"
+        )
+        blocked_user = types.SimpleNamespace(
+            id=43,
+            bot=False,
+            mention="<@43>",
+            guild_permissions=types.SimpleNamespace(administrator=False),
+            timeout=AsyncMock(side_effect=timeout_error),
+        )
+        for channel_id in (201, 202, 203):
+            message = types.SimpleNamespace(
+                guild=guild,
+                author=blocked_user,
+                channel=types.SimpleNamespace(id=channel_id, mention=f"<#{channel_id}>"),
+                webhook_id=None,
+                mentions=[],
+                role_mentions=[],
+                mention_everyone=False,
+                delete=AsyncMock(),
+            )
+            await registered["message"](message)
+
+        failure_log = namespace["sec_log"].await_args.args[2]
+        self.assertIn("timeout failed (HTTP 403)", failure_log)
+        self.assertNotIn("timed out 30m", failure_log)
 
 
 class TestModCases(unittest.TestCase):

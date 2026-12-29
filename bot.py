@@ -1994,20 +1994,24 @@ async def setup():
             )
 
     async def punish_mass_mentions(message, max_mentions, total_mentions):
+        message_deleted = False
         try:
             await message.delete()
+            message_deleted = True
         except discord.HTTPException:
             pass
+        timeout_result = "timed out for 1h"
         try:
             await message.author.timeout(datetime.timedelta(hours=1), reason="antiraid: mass mentions")
-        except discord.HTTPException:
-            pass
+        except discord.HTTPException as error:
+            timeout_result = f"timeout failed (HTTP {error.status})"
         await sec_log(
             message.guild,
             "Mass Mention Blocked",
             f"**User:** {message.author.mention} (`{message.author.id}`)\\n"
             f"**Channel:** {message.channel.mention}\\n"
-            f"**Mentions:** {total_mentions} (limit {max_mentions}) — timed out 1h.",
+            f"**Mentions:** {total_mentions} (limit {max_mentions})\\n"
+            f"**Action:** message {'deleted' if message_deleted else 'could not be deleted'}; {timeout_result}.",
             colour=0xf39c12,
         )
 
@@ -2091,10 +2095,11 @@ async def setup():
             recent_messages = [item for _, item in hist]
             spam_cooldown[ukey] = now_ts
             msg_log[ukey] = []
+            timeout_result = "timed out 30m"
             try:
                 await user.timeout(datetime.timedelta(minutes=30), reason="antiraid: message flood")
-            except discord.HTTPException:
-                pass
+            except discord.HTTPException as error:
+                timeout_result = f"timeout failed (HTTP {error.status})"
             deleted = 0
             for flooded_message in recent_messages:
                 try:
@@ -2108,7 +2113,7 @@ async def setup():
                 f"**User:** {user.mention} (`{user.id}`)\\n"
                 f"**Channel:** {message.channel.mention}\\n"
                 f"**Burst:** {s_limit}+ messages in {s_window}s — deleted {deleted}/{len(recent_messages)} "
-                "recent posts across channels and timed out 30m.",
+                f"recent posts across channels; {timeout_result}.",
                 colour=0xf39c12,
             )
 
