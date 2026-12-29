@@ -4788,7 +4788,7 @@ except Exception:
 
 
 try:
-    import voicemod           # auto-join voice moderation with Groq Whisper (see voicemod.py)
+    import voicemod           # local voice transcription and moderation (see voicemod.py)
     voicemod.init(globals())
 except Exception:
     traceback.print_exc()

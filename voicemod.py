@@ -1,8 +1,8 @@
 """
 voicemod.py: automatic voice moderation for Pomma.
 
-  - Automatically joins occupied voice channels and rotates between them in each server.
-  - Transcribes speech chunks with Groq Whisper (whisper-large-v3-turbo) using your existing Groq key.
+  - Automatically joins occupied voice channels without moderators and rotates between them.
+  - Transcribes speech chunks locally on the bot host with faster-whisper.
   - If heavy swearing is detected (from a non-trusted, non-admin member), server-mutes them in voice
     and logs an alert via sec_log.
 
@@ -13,8 +13,8 @@ Commands:
   listen voicemod remove <word>       remove a blocked word/phrase
   listen voicemod unmute @user        remove server voice mute from a member
 
-Optional dependencies required for Discord voice receive:
-  pip install PyNaCl discord-ext-voice-recv
+Optional dependencies required for local voice watch:
+  pip install PyNaCl discord-ext-voice-recv faster-whisper
   (and libopus installed on the system, e.g. `brew install opus` on macOS)
 """
 import asyncio
@@ -22,19 +22,18 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import wave
 from pathlib import Path
 
-import aiohttp
 import discord
 
 G = {}
 CONFIG_FILE = Path(__file__).parent / "state" / "voicemod.json"
 WORDS_FILE = Path(__file__).parent / "state" / "voice_mod_words.json"
 
-GROQ_WHISPER_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
-WHISPER_MODEL = "whisper-large-v3-turbo"
+WHISPER_MODEL = os.environ.get("POMMA_VOICE_MODEL", "small.en")
 
 # Default heavy profanity / slur list (editable in state/voice_mod_words.json)
 DEFAULT_HEAVY_WORDS = [
@@ -61,6 +60,7 @@ MIN_SPEECH_BYTES = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH * 3   # ~3 seconds of s
 MAX_SPEECH_BYTES = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH * 8   # flush at ~8 seconds
 SILENCE_FLUSH_SEC = 1.6
 VOICE_ROTATION_SECONDS = 30
+VOICE_NOTICE_COOLDOWN = 1800
 
 # Runtime state
 _active_sinks = {}      # guild_id -> (voice_client, sink, flush_task)
@@ -68,6 +68,11 @@ _muted_cooldown = {}    # (guild_id, user_id) -> ts
 _rotation_tasks = {}    # guild_id -> task rotating through occupied voice channels
 _rotation_wakeups = {}  # guild_id -> event for immediate channel changes
 _voice_locks = {}       # guild_id -> serialize voice connection changes
+_announcement_times = {}  # (guild_id, channel_id) -> last public start notice
+_announcement_failures = {}  # (guild_id, channel_id) -> last failed notice attempt
+_local_model = None
+_local_model_lock = threading.Lock()
+_transcription_lock = asyncio.Lock()
 
 try:
     from discord.ext import voice_recv  # type: ignore
@@ -75,6 +80,13 @@ try:
 except Exception:
     voice_recv = None
     HAS_VOICE_RECV = False
+
+try:
+    from faster_whisper import WhisperModel
+    HAS_LOCAL_STT = True
+except Exception:
+    WhisperModel = None
+    HAS_LOCAL_STT = False
 
 
 def _load_cfg() -> dict:
@@ -109,17 +121,6 @@ def _save_words(words: list):
     WORDS_FILE.write_text(json.dumps(sorted(set(w.lower().strip() for w in words if w.strip())), indent=2))
 
 
-def _find_groq_key() -> str:
-    """Find a Groq API key from GROQ_API_KEY or any configured LLM*_API_KEY pointing at Groq."""
-    key = os.environ.get("GROQ_API_KEY", "").strip()
-    if key:
-        return key
-    for p in G.get("PROVIDERS", []):
-        if "groq.com" in (p.get("base") or "").lower() and p.get("key"):
-            return p["key"].strip()
-    return ""
-
-
 def _pcm_to_wav(pcm: bytes) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -146,20 +147,18 @@ def _match_heavy_swear(text: str):
     return None
 
 
-async def _transcribe_groq(wav_bytes: bytes, api_key: str) -> str:
-    form = aiohttp.FormData()
-    form.add_field("file", wav_bytes, filename="speech.wav", content_type="audio/wav")
-    form.add_field("model", WHISPER_MODEL)
-    form.add_field("response_format", "json")
-    form.add_field("temperature", "0")
-    headers = {"Authorization": f"Bearer {api_key}"}
-    timeout = aiohttp.ClientTimeout(total=15)
-    async with aiohttp.ClientSession(timeout=timeout) as sess:
-        async with sess.post(GROQ_WHISPER_URL, data=form, headers=headers) as r:
-            if r.status != 200:
-                return ""
-            data = await r.json(content_type=None)
-            return (data.get("text") or "").strip() if isinstance(data, dict) else ""
+def _transcribe_local(wav_bytes: bytes) -> str:
+    global _local_model
+    if not HAS_LOCAL_STT:
+        raise RuntimeError("faster-whisper is not installed")
+    with _local_model_lock:
+        if _local_model is None:
+            _local_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+        model = _local_model
+    segments, _info = model.transcribe(
+        io.BytesIO(wav_bytes), language="en", beam_size=1, vad_filter=True
+    )
+    return " ".join(segment.text.strip() for segment in segments).strip()
 
 
 async def _handle_transcript(guild: discord.Guild, uid: int, channel: discord.VoiceChannel, text: str):
@@ -248,19 +247,72 @@ async def _flush_loop(guild: discord.Guild, vc, sink, channel):
     try:
         while vc.is_connected():
             await asyncio.sleep(1.0)
-            api_key = _find_groq_key()
-            if not api_key:
+            if not HAS_LOCAL_STT:
                 continue
             for uid, pcm in sink.pop_ready():
                 try:
                     wav = _pcm_to_wav(pcm)
-                    text = await _transcribe_groq(wav, api_key)
+                    async with _transcription_lock:
+                        text = await asyncio.to_thread(_transcribe_local, wav)
                     if text:
                         await _handle_transcript(guild, uid, channel, text)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"voicemod: local transcription failed: {e}")
     except asyncio.CancelledError:
         pass
+
+
+def _is_moderator(member: discord.Member) -> bool:
+    if not member or not member.guild:
+        return False
+    if member.id == member.guild.owner_id:
+        return True
+    perms = getattr(member, "guild_permissions", None)
+    if perms and any(getattr(perms, name, False) for name in (
+        "administrator", "manage_guild", "manage_messages", "kick_members",
+        "ban_members", "moderate_members",
+    )):
+        return True
+    is_trusted = G.get("is_trusted")
+    return bool(is_trusted and is_trusted(member.guild, member.id))
+
+
+def _channel_has_moderator(channel: discord.VoiceChannel) -> bool:
+    return any(_is_moderator(member) for member in channel.members if not member.bot)
+
+
+async def _announce_watch_start(channel: discord.VoiceChannel) -> bool:
+    key = (channel.guild.id, channel.id)
+    now = time.time()
+    if now - _announcement_times.get(key, 0) < VOICE_NOTICE_COOLDOWN:
+        return True
+    if now - _announcement_failures.get(key, 0) < VOICE_NOTICE_COOLDOWN:
+        return False
+    notice = (
+        "\U0001f399\ufe0f **Voice watch is on in this channel.** No moderator is here, so I'm "
+        "transcribing speech locally on the server host to catch slurs and heavy swearing. "
+        "Audio isn't saved; only flagged lines go to the mods, and heavy-swearing detections "
+        "can be voice-muted. I leave when a moderator joins."
+    )
+    try:
+        await channel.send(notice, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as e:
+        _announcement_failures[key] = now
+        print(f"voicemod: couldn't post voice-watch notice in {channel.name}: {e}")
+        return False
+    _announcement_times[key] = now
+    _announcement_failures.pop(key, None)
+    return True
+
+
+async def _announce_watch_pause(channel: discord.VoiceChannel):
+    try:
+        await channel.send(
+            "\U0001f399\ufe0f Voice watch is paused in this channel because a moderator joined.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException as e:
+        print(f"voicemod: couldn't post voice-watch pause notice in {channel.name}: {e}")
 
 
 async def _leave_guild(guild_id: int):
@@ -283,10 +335,7 @@ async def _leave_guild(guild_id: int):
 
 async def _connect_and_listen(channel: discord.VoiceChannel):
     guild = channel.guild
-    if not HAS_VOICE_RECV:
-        return False
-    api_key = _find_groq_key()
-    if not api_key:
+    if not HAS_VOICE_RECV or not HAS_LOCAL_STT or _channel_has_moderator(channel):
         return False
     lock = _voice_locks.setdefault(guild.id, asyncio.Lock())
     async with lock:
@@ -298,6 +347,9 @@ async def _connect_and_listen(channel: discord.VoiceChannel):
             await _leave_guild(guild.id)
         try:
             vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False)
+            if not await _announce_watch_start(channel):
+                await vc.disconnect(force=True)
+                return False
             sink = _make_sink(guild)
             vc.listen(sink)
             task = asyncio.create_task(_flush_loop(guild, vc, sink, channel))
@@ -310,7 +362,8 @@ async def _connect_and_listen(channel: discord.VoiceChannel):
 
 def _occupied_voice_channels(guild: discord.Guild):
     return sorted(
-        (ch for ch in guild.voice_channels if any(not member.bot for member in ch.members)),
+        (ch for ch in guild.voice_channels
+         if any(not member.bot for member in ch.members) and not _channel_has_moderator(ch)),
         key=lambda ch: (ch.position, ch.id),
     )
 
@@ -359,6 +412,7 @@ def _ensure_rotation(guild: discord.Guild):
     if task is None or task.done():
         wakeup = asyncio.Event()
         _rotation_wakeups[guild.id] = wakeup
+        wakeup.set()
         _rotation_tasks[guild.id] = asyncio.create_task(_rotate_voice_channels(guild, wakeup))
 
 
@@ -375,7 +429,10 @@ async def _stop_rotation(guild_id: int):
 
 async def _join_and_listen(channel: discord.VoiceChannel):
     guild = channel.guild
-    if not HAS_VOICE_RECV or not _find_groq_key():
+    if not HAS_VOICE_RECV or not HAS_LOCAL_STT:
+        return
+    if _channel_has_moderator(channel):
+        _ensure_rotation(guild)
         return
     existing = _active_sinks.get(guild.id)
     if existing:
@@ -394,16 +451,32 @@ async def _on_voice_state_update(member: discord.Member, before: discord.VoiceSt
     if not _load_cfg().get("enabled", True):
         return
     guild = member.guild
+    before_channel = before.channel
+    after_channel = after.channel
+    channel_changed = after_channel is not None and (
+        before_channel is None or before_channel.id != after_channel.id
+    )
+    if _is_moderator(member):
+        entry = _active_sinks.get(guild.id)
+        if (channel_changed and entry and entry[0].is_connected() and entry[0].channel
+                and entry[0].channel.id == after_channel.id):
+            await _announce_watch_pause(after_channel)
+        wakeup = _rotation_wakeups.get(guild.id)
+        if wakeup:
+            wakeup.set()
+        elif before_channel is not after_channel:
+            _ensure_rotation(guild)
+        return
     # A non-bot member joined a voice channel -> turn on voice moderation automatically
-    if after.channel is not None and (before.channel is None or before.channel.id != after.channel.id):
-        await _join_and_listen(after.channel)
+    if channel_changed:
+        await _join_and_listen(after_channel)
         return
     # If the active channel empties, move to another occupied channel or disconnect.
     entry = _active_sinks.get(guild.id)
-    if entry and before.channel is not None:
+    if entry and before_channel is not None:
         vc = entry[0]
-        if vc.is_connected() and vc.channel and vc.channel.id == before.channel.id:
-            humans = [m for m in before.channel.members if not m.bot]
+        if vc.is_connected() and vc.channel and vc.channel.id == before_channel.id:
+            humans = [m for m in before_channel.members if not m.bot]
             if not humans:
                 wakeup = _rotation_wakeups.get(guild.id)
                 if wakeup:
@@ -416,18 +489,23 @@ async def _on_voice_state_update(member: discord.Member, before: discord.VoiceSt
 async def act_voicemod(msg, mode="status", target="", **_):
     if mode == "on":
         _save_cfg({"enabled": True})
+        missing = []
         if not HAS_VOICE_RECV:
-            return ("Voice moderation is **enabled**, but missing voice-receive dependencies.\n"
-                    "Install them once:\n```bash\npip install PyNaCl discord-ext-voice-recv\nbrew install opus\n```")
-        if not _find_groq_key():
-            return "Voice moderation is **enabled**, but no Groq API key was found in `.env` (needed for Whisper transcription)."
+            missing.append("`discord-ext-voice-recv` and `PyNaCl`")
+        if not HAS_LOCAL_STT:
+            missing.append("`faster-whisper`")
+        if missing:
+            return ("Voice watch is enabled but dependencies are missing: " + ", ".join(missing)
+                    + ". Install them on the bot host with "
+                    "`pip install PyNaCl discord-ext-voice-recv faster-whisper` and install libopus.")
         # Immediately join if anyone is already in voice
         for ch in msg.guild.voice_channels:
             if any(not m.bot for m in ch.members):
                 await _join_and_listen(ch)
-                return (f"Voice moderation **ON** — joined {ch.mention}; it rotates through occupied voice "
-                        f"channels every {VOICE_ROTATION_SECONDS}s.")
-        return "Voice moderation **ON** — it will auto-join and rotate through occupied voice channels."
+                return (f"Voice watch **ON** — it monitors occupied channels without a moderator, using "
+                        f"local `{WHISPER_MODEL}` transcription; it leaves a channel when a moderator joins.")
+        return ("Voice watch **ON** — it will monitor occupied channels without a moderator, using local "
+                f"`{WHISPER_MODEL}` transcription; it leaves a channel when a moderator joins.")
     if mode == "off":
         _save_cfg({"enabled": False})
         await _stop_rotation(msg.guild.id)
@@ -460,23 +538,25 @@ async def act_voicemod(msg, mode="status", target="", **_):
     # status
     cfg = _load_cfg()
     words = _load_words()
-    groq_ok = bool(_find_groq_key())
     active = msg.guild.id in _active_sinks
     ch_text = ""
     if active and _active_sinks[msg.guild.id][0].channel:
         ch_text = f" in {_active_sinks[msg.guild.id][0].channel.mention}"
     listen_text = (
-        f"listening{ch_text}; rotates every {VOICE_ROTATION_SECONDS}s"
+        f"listening locally{ch_text}; rotates every {VOICE_ROTATION_SECONDS}s"
         if active else "idle, auto-joins occupied channels"
     )
-    deps = "ready" if (HAS_VOICE_RECV and groq_ok) else (
-        "missing `PyNaCl` / `discord-ext-voice-recv` (+ `brew install opus`)"
-        if not HAS_VOICE_RECV else "missing Groq API key in `.env`"
-    )
+    missing = []
+    if not HAS_VOICE_RECV:
+        missing.append("`PyNaCl` / `discord-ext-voice-recv`")
+    if not HAS_LOCAL_STT:
+        missing.append("`faster-whisper`")
+    deps = "ready" if not missing else "missing " + " and ".join(missing)
     return (
         f"**Voice moderation:** {'ON' if cfg.get('enabled') else 'OFF'} "
         f"({listen_text})\n"
         f"**Status:** {deps}\n"
+        f"**Transcription:** local `{WHISPER_MODEL}` model; audio isn't saved or sent to an API\n"
         f"**Blocked words:** {len(words)} (`state/voice_mod_words.json`)"
     )
 
@@ -496,15 +576,25 @@ def _route(orig: str, t: str):
     return None
 
 
+async def _on_ready():
+    if not _load_cfg().get("enabled", True) or not HAS_VOICE_RECV or not HAS_LOCAL_STT:
+        return
+    for guild in G["client"].guilds:
+        channels = _occupied_voice_channels(guild)
+        if channels:
+            await _join_and_listen(channels[0])
+
+
 def init(bot_globals: dict):
     global G
     G = bot_globals
     client = G["client"]
     client.extra.setdefault("on_voice_state_update", []).append(_on_voice_state_update)
+    client.extra.setdefault("on_ready", []).append(_on_ready)
     G["ACTIONS"]["voicemod"] = act_voicemod
     G["EXTRA_ROUTES"].append(_route)
     _load_words()
-    if HAS_VOICE_RECV:
+    if HAS_VOICE_RECV and HAS_LOCAL_STT:
         print("voicemod loaded (auto-join voice moderation ready)")
     else:
-        print("voicemod loaded (install `pip install PyNaCl discord-ext-voice-recv` + `brew install opus` to activate)")
+        print("voicemod loaded (install `pip install PyNaCl discord-ext-voice-recv faster-whisper` + libopus to activate)")
