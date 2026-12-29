@@ -4559,5 +4559,13 @@ except Exception:
     print("voicemod.py failed to load; the bot continues without it.")
 
 
+try:
+    import extras             # promote, serverinfo, whois commands (see extras.py)
+    extras.init(globals())
+except Exception:
+    traceback.print_exc()
+    print("extras.py failed to load; the bot continues without it.")
+
+
 if __name__ == "__main__":
     client.run(TOKEN)
