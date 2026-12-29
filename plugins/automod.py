@@ -27,6 +27,13 @@ async def setup():
                 found.append(cleaned)
         return found
 
+    def flatten_strings(value):
+        if isinstance(value, dict):
+            return " ".join(flatten_strings(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return " ".join(flatten_strings(item) for item in value)
+        return value if isinstance(value, str) else ""
+
     def link_host(value):
         host_text = normalize_link_text(value).strip()
         if "://" in host_text:
@@ -112,10 +119,11 @@ async def setup():
         if scope_enabled(guild, "link_block"):
             links = extract_links(normalized_text)
             for embed in embeds:
-                embed_url = getattr(embed, "url", None)
-                if embed_url:
-                    links.extend(extract_links(embed_url))
+                to_dict = getattr(embed, "to_dict", None)
+                embed_data = to_dict() if callable(to_dict) else {"url": getattr(embed, "url", None)}
+                links.extend(extract_links(flatten_strings(embed_data)))
             links = list(dict.fromkeys(links))
+            analysis_text = "\n".join(part for part in (text, *links) if part)
             if SCAM_RE.search(normalized_text) or any(SCAM_RE.search(url) for url in links):
                 await punish(message, "scam / phishing link")
                 return
@@ -144,7 +152,7 @@ async def setup():
                                        if now_ts - ts <= delete_window]
                     if len(links) >= 4:
                         recent_messages = [(now_ts, message)]
-                    verdict = await ai_spam_check(text or " ".join(links))
+                    verdict = await ai_spam_check(analysis_text)
                     await punish(message, "AI spam" if verdict is True else "link spam", recent_messages)
                     return
             domains_by_guild = load_state("safe_domains", {})
@@ -158,7 +166,7 @@ async def setup():
                     host == domain or host.endswith("." + domain) for domain in safe_domains
                 ))
             if links:
-                verdict = await ai_spam_check(text or " ".join(links))
+                verdict = await ai_spam_check(analysis_text)
                 if verdict is True:
                     await punish(message, "AI spam")
                     return

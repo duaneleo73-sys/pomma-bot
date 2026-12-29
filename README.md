@@ -43,7 +43,7 @@ Keep CONFIRM_CODE=1 unless you trust your model. A wrong guess can delete channe
   `listen systems` lists them. Core protection is restored at startup; older generated systems are kept inactive in `plugins/archive/`.
 - On startup, the core protections automatically arm: antinuke, antibot, antiraid, and automod.
   Spam messages are deleted and the sender is timed out for 10, 30, then 60 minutes; spam never triggers a kick or ban.
-- Automod also blocks scam links, unauthorized invites, configured blocked words, excessive caps, and pings to a member named Pomma.
+- Automod also blocks scam links, unauthorized invites, configured blocked words, excessive caps, and pings to a member named Pomma. When a chat-capable LLM is configured, it also checks suspicious messages and URLs for spam or clear phishing/malware indicators; links inside embeds are included. AI uncertainty does not override local rules, and ordinary links still need to be on the server's `/safedomain` allowlist.
 - `/setup` opens per-server scope toggles for link/GIF blocking, spam, raid, bad-word, Pomma ping, antinuke, stay-gone protection, staff-impersonation alerts, and timeout appeals. `/badword` manages that server's blocked-word list.
 - Raid shields restore the channel permissions they changed after five minutes with no new joins. New joins during the shield restart that timer; existing channel permission values are snapshotted so prior locks remain in place.
 - `/safedomain` manages server-specific link exceptions. An allowed domain also covers its subdomains, while known scam patterns and Discord invites stay blocked.
