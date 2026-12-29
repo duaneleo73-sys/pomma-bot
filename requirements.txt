@@ -1,6 +1,4 @@
 discord.py>=2.4
 python-dotenv
 aiohttp
-PyNaCl
 discord-ext-voice-recv
-faster-whisper
