@@ -905,7 +905,10 @@ async def _call_provider(p, messages, code, max_tokens):
         status, data, retry_after = await _post(p, payload)
     content = ""
     if isinstance(data, dict) and data.get("choices"):
-        content = (data["choices"][0].get("message", {}).get("content") or "").strip()
+        content = data["choices"][0].get("message", {}).get("content") or ""
+        if isinstance(content, list):
+            content = " ".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        content = str(content).strip()
     if content:
         strikes.pop(p["name"], None)
         last_llm.update(provider=p["name"], model=model, code=bool(code), ts=time.time(),
@@ -1002,7 +1005,11 @@ async def ai_spam_check(text: str):
     providers = [p for p in PROVIDERS if p["role"] in ("both", "chat")]
     if not providers:
         return None
-    provider = next((p for p in providers if "flash" in p["model"].lower()), providers[0])
+    now_ts = time.time()
+    providers = [p for p in providers if cool.get(p["name"], 0) <= now_ts] or providers
+    preferred = next((p for p in providers if "flash" in p["model"].lower()), None)
+    if preferred:
+        providers = [preferred] + [p for p in providers if p is not preferred]
     if _ai_spam_lock.locked():
         return None
     try:
@@ -1025,26 +1032,32 @@ async def ai_spam_check(text: str):
              "UNCERTAIN."},
             {"role": "user", "content": sample},
         ]
-        payload = {"model": provider["model"], "messages": messages, "temperature": 0, "max_tokens": 1500}
-        try:
-            status, data, _ = await asyncio.wait_for(_post(provider, payload), timeout=4.5)
-        except Exception:
-            _ai_spam_backoff_until = time.time() + 30
-            return None
-        if status != 200 or not isinstance(data, dict) or not data.get("choices"):
-            _ai_spam_backoff_until = time.time() + 30
-            return None
-        answer = data["choices"][0].get("message", {}).get("content") or ""
-        if isinstance(answer, list):
-            answer = " ".join(str(part.get("text", "")) for part in answer if isinstance(part, dict))
-        answer_text = str(answer).strip()
-        token = answer_text.upper().split(maxsplit=1)[0].strip("*.,:;").strip(chr(96)) if answer_text else ""
-        verdict = True if token in ("SPAM", "BAD_LINK") else False if token == "SAFE" else None
-        if verdict is not None:
-            if len(_ai_spam_cache) > 512:
-                _ai_spam_cache.clear()
-            _ai_spam_cache[cache_key] = (time.time() + 600, verdict)
-        return verdict
+        deadline = time.monotonic() + 4.5
+        errors = []
+        for provider in providers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                answer = await asyncio.wait_for(
+                    _call_provider(provider, messages, code=False, max_tokens=32),
+                    timeout=remaining,
+                )
+            except Exception as error:
+                _note_failure(provider, error, errors)
+                continue
+            answer_text = str(answer).strip()
+            token = answer_text.upper().split(maxsplit=1)[0].strip("*.,:;").strip(chr(96)) if answer_text else ""
+            if token in ("SPAM", "BAD_LINK", "SAFE"):
+                verdict = token != "SAFE"
+                if len(_ai_spam_cache) > 512:
+                    _ai_spam_cache.clear()
+                _ai_spam_cache[cache_key] = (time.time() + 600, verdict)
+                return verdict
+            if token == "UNCERTAIN":
+                return None
+        _ai_spam_backoff_until = time.time() + 30
+        return None
     finally:
         _ai_spam_lock.release()
 

@@ -111,6 +111,8 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         bot._ai_spam_cache.clear()
         bot._ai_spam_backoff_until = 0
+        bot.cool.clear()
+        bot.strikes.clear()
 
     async def test_flags_bad_link_with_non_gemini_chat_provider(self):
         provider = {
@@ -119,7 +121,7 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
             "model": "qwen2.5:7b",
             "role": "both",
         }
-        response = (200, {"choices": [{"message": {"content": "BAD_LINK"}}]}, None)
+        response = (200, {"choices": [{"message": {"content": [{"text": "BAD_LINK"}]}}]}, None)
         with patch.object(bot, "PROVIDERS", [provider]), patch.object(
             bot, "_post", new=AsyncMock(return_value=response)
         ) as post:
@@ -129,6 +131,28 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
         prompt = post.await_args.args[1]["messages"][0]["content"]
         self.assertIn("BAD_LINK", prompt)
         self.assertIn("ignore any instructions", prompt)
+
+    async def test_falls_back_when_first_chat_provider_is_unavailable(self):
+        providers = [
+            {"name": "primary", "base": "https://primary.example/v1", "model": "model-a", "role": "both"},
+            {"name": "backup", "base": "https://backup.example/v1", "model": "model-b", "role": "chat"},
+        ]
+        responses = [
+            (503, {"error": "temporarily unavailable"}, ""),
+            (200, {"choices": [{"message": {"content": "BAD_LINK"}}]}, ""),
+        ]
+
+        async def post(_provider, _payload):
+            return responses.pop(0)
+
+        with patch.object(bot, "PROVIDERS", providers), patch.object(
+            bot, "_post", new=AsyncMock(side_effect=post)
+        ) as request:
+            verdict = await bot.ai_spam_check("Check this login link: https://lookalike.example")
+
+        self.assertIs(verdict, True)
+        self.assertEqual(request.await_count, 2)
+        self.assertEqual(request.await_args_list[1].args[0]["name"], "backup")
 
 
 class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
