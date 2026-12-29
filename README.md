@@ -43,7 +43,7 @@ Keep CONFIRM_CODE=1 unless you trust your model. A wrong guess can delete channe
   `listen systems` lists them. Core protection is restored at startup; older generated systems are kept inactive in `plugins/archive/`.
 - On startup, the core protections automatically arm: antinuke, antibot, antiraid, and automod.
   Spam messages are deleted and the sender is timed out for 10, 30, then 60 minutes; spam never triggers a kick or ban.
-- Automod also blocks scam links, unauthorized invites, configured blocked words, excessive caps, and pings to a member named Pomma. When a chat-capable LLM is configured, it checks suspicious messages and URLs for spam or clear phishing/malware indicators, using the next configured provider if one is unavailable; links inside embeds are included. AI uncertainty does not override local rules, and ordinary links still need to be on the server's `/safedomain` allowlist.
+- Automod also blocks scam links, unauthorized invites, configured blocked words, excessive caps, and pings to a member named Pomma. It detects cross-channel near-duplicate spam despite punctuation, accents, or invisible Unicode. When a chat-capable LLM is configured, it checks suspicious messages and URLs for spam or clear phishing/malware indicators, using the next configured provider if one is unavailable; links inside embeds are included. AI uncertainty does not override local rules, and ordinary links still need to be on the server's `/safedomain` allowlist.
 - `/setup` opens per-server scope toggles for link/GIF blocking, spam, raid, bad-word, Pomma ping, antinuke, stay-gone protection, staff-impersonation alerts, and timeout appeals. `/badword` manages that server's blocked-word list.
 - Raid shields restore the channel permissions they changed after five minutes with no new joins. New joins during the shield restart that timer; existing channel permission values are snapshotted so prior locks remain in place.
 - `/safedomain` manages server-specific link exceptions. An allowed domain also covers its subdomains, while known scam patterns and Discord invites stay blocked.
@@ -79,7 +79,7 @@ Reply "code" to the question to see the code first. "always" asks before any cha
   - `listen antinuke mode quarantine` / `listen antinuke mode ban`: switch between quarantine and instant ban.
   - `listen setup quarantine` / `listen quarantine @user [reason]` / `listen unquarantine @user` / `listen quarantined`: manage quarantine manually and restore saved roles.
   - `listen make an antibot`: immediately bans any non-whitelisted bot added by a non-trusted user, and bans the adder (configurable in `security.json`).
-  - `listen make an antiraid`: auto-locks channels and bans/kicks raiders during join bursts, stops mass mentions, message floods (deleting the user's recent burst across channels), and webhook spam.
+  - `listen make an antiraid`: auto-locks channels and bans/kicks raiders during join bursts, stops single-message and cumulative mention floods, message floods (deleting the user's recent burst across channels), and webhook spam.
   - `listen arm security` / `listen remove security` / `listen security status`: enable, disable, or inspect all three together.
   - `listen whitelist @user` / `listen unwhitelist @user` / `listen whitelist`: exempt trusted staff or bots.
   - `listen set log channel #channel`: send security alert embeds there (defaults to DMing the server owner).

@@ -34,6 +34,19 @@ async def setup():
             return " ".join(flatten_strings(item) for item in value)
         return value if isinstance(value, str) else ""
 
+    def normalize_spam_text(value):
+        value = unicodedata.normalize("NFKD", str(value or "")).casefold()
+        value = "".join(char for char in value
+                        if not unicodedata.combining(char) and unicodedata.category(char) != "Cf")
+        return re.sub(r"[\W_]+", " ", value).strip()
+
+    def similar_spam_text(left, right):
+        left_words = set(left.split())
+        right_words = set(right.split())
+        union = left_words | right_words
+        return (len(left) >= 32 and len(right) >= 32 and min(len(left_words), len(right_words)) >= 5
+                and len(left_words & right_words) / len(union) >= 0.75)
+
     def link_host(value):
         host_text = normalize_link_text(value).strip()
         if "://" in host_text:
@@ -194,14 +207,18 @@ async def setup():
             cross_key = (guild.id, message.author.id)
             cross_bucket = [(ts, item, signature) for ts, item, signature in cross_post_windows.get(cross_key, [])
                             if now_ts - ts <= 30 and item.id != message.id]
-            signature = re.sub(r"\s+", " ", text).strip().casefold()
+            signature = normalize_spam_text(text)
             cross_bucket.append((now_ts, message, signature))
             cross_post_windows[cross_key] = cross_bucket
             if len(signature) >= 16:
                 matching_posts = [(ts, item) for ts, item, body in cross_bucket
-                                  if body == signature and now_ts - ts <= 30]
+                                  if (body == signature or similar_spam_text(body, signature))
+                                  and now_ts - ts <= 30]
                 if len({item.channel.id for _, item in matching_posts}) >= 3:
-                    cross_post_windows[cross_key] = [entry for entry in cross_bucket if entry[2] != signature]
+                    matched_ids = {item.id for _, item in matching_posts}
+                    cross_post_windows[cross_key] = [
+                        entry for entry in cross_bucket if entry[1].id not in matched_ids
+                    ]
                     verdict = await ai_spam_check(text)
                     await punish(message, "AI spam" if verdict is True else "message spam", matching_posts)
                     return
@@ -211,7 +228,7 @@ async def setup():
                       if now_ts - ts <= 10 and m.id != message.id]
             bucket.append((now_ts, message))
             spam_windows[key] = bucket
-            recent_texts = [(m.content or "").strip().casefold() for ts, m in bucket if now_ts - ts <= 30]
+            recent_texts = [normalize_spam_text(m.content or "") for ts, m in bucket if now_ts - ts <= 30]
             repeated = any(recent_texts.count(s) >= 3 for s in set(recent_texts) if s)
             if len(bucket) >= 6 or repeated:
                 spam_windows[key] = []

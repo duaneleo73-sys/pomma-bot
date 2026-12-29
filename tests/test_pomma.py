@@ -156,6 +156,61 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
+    async def test_catches_mention_bursts_spread_across_messages(self):
+        registered = {}
+        namespace = {
+            "discord": bot.discord,
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "time": bot.time,
+            "on": lambda event, handler: registered.__setitem__(event, handler),
+            "client": types.SimpleNamespace(guilds=[]),
+            "load_security": lambda: {
+                "antiraid": {"spam_msgs": 50, "spam_window": 5, "max_mentions": 5}
+            },
+            "scope_enabled": lambda _guild, scope: scope == "anti_spam",
+            "is_trusted": lambda _guild, _user_id: False,
+            "sec_log": AsyncMock(),
+            "load_state": lambda _name, default: default,
+            "save_state": lambda _name, _data: None,
+            "run_parallel": AsyncMock(),
+            "lockable_channels": lambda _guild: [],
+        }
+        source = (ROOT / "plugins" / "antiraid.py").read_text()
+        exec(compile(source, "plugins/antiraid.py", "exec"), namespace)
+        await namespace["setup"]()
+
+        guild = types.SimpleNamespace(id=1002)
+        user = types.SimpleNamespace(
+            id=44,
+            bot=False,
+            mention="<@44>",
+            guild_permissions=types.SimpleNamespace(administrator=False),
+            timeout=AsyncMock(),
+        )
+        messages = []
+        for index, mention_count in enumerate((4, 4, 2)):
+            message = types.SimpleNamespace(
+                id=200 + index,
+                guild=guild,
+                author=user,
+                channel=types.SimpleNamespace(id=400 + index, mention=f"<#{400 + index}>"),
+                webhook_id=None,
+                mentions=[object() for _ in range(mention_count)],
+                role_mentions=[],
+                mention_everyone=False,
+                delete=AsyncMock(),
+            )
+            messages.append(message)
+            await registered["message"](message)
+
+        for message in messages:
+            message.delete.assert_awaited_once()
+        user.timeout.assert_awaited_once()
+        log_message = namespace["sec_log"].await_args.args[2]
+        self.assertIn("10 (limit 10)", log_message)
+        self.assertIn("deleted 3/3", log_message)
+
     async def test_message_flood_cleanup_covers_recent_messages_in_other_channels(self):
         registered = {}
 
@@ -238,6 +293,64 @@ class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
         failure_log = namespace["sec_log"].await_args.args[2]
         self.assertIn("timeout failed (HTTP 403)", failure_log)
         self.assertNotIn("timed out 30m", failure_log)
+
+
+class TestAutomod(unittest.IsolatedAsyncioTestCase):
+    async def test_detects_near_duplicate_cross_channel_spam_with_hidden_unicode(self):
+        registered = {}
+        namespace = {
+            "discord": bot.discord,
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "time": bot.time,
+            "re": bot.re,
+            "unicodedata": bot.unicodedata,
+            "on": lambda event, handler: registered.__setitem__(event, handler),
+            "scope_enabled": lambda _guild, scope: scope == "anti_spam",
+            "is_trusted": lambda _guild, _user_id: False,
+            "load_state": lambda _name, default: default,
+            "save_state": lambda _name, _data: None,
+            "sec_log": AsyncMock(),
+            "ai_spam_check": AsyncMock(return_value=None),
+        }
+        source = (ROOT / "plugins" / "automod.py").read_text()
+        exec(compile(source, "plugins/automod.py", "exec"), namespace)
+        await namespace["setup"]()
+
+        guild = types.SimpleNamespace(id=2001, name="Test Guild")
+        user = types.SimpleNamespace(
+            id=77,
+            bot=False,
+            mention="<@77>",
+            guild_permissions=types.SimpleNamespace(administrator=False),
+            timeout=AsyncMock(),
+            send=AsyncMock(),
+        )
+        posts = [
+            "Join our gaming community giveaway to claim your free bonus reward before the limited offer expires today.",
+            "Join our gaming community giveaway to claim your free reward before the limited offer expires today.",
+            "Jo" + chr(8203)
+            + "in our gaming community giveaway to claim your free bonus reward before the special offer expires today.",
+        ]
+        messages = []
+        for index, content in enumerate(posts):
+            message = types.SimpleNamespace(
+                id=100 + index,
+                guild=guild,
+                author=user,
+                channel=types.SimpleNamespace(id=300 + index, mention=f"<#{300 + index}>"),
+                content=content,
+                embeds=[],
+                attachments=[],
+                mentions=[],
+                delete=AsyncMock(),
+            )
+            messages.append(message)
+            await registered["message"](message)
+
+        for message in messages:
+            message.delete.assert_awaited_once()
+        user.timeout.assert_awaited_once()
 
 
 class TestModCases(unittest.TestCase):

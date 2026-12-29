@@ -4,6 +4,7 @@ async def setup():
     join_log = {}       # guild_id -> [(ts, member_id)]
     raid_cooldown = {}  # guild_id -> ts
     msg_log = {}        # (guild_id, user_id) -> [(ts, message)]
+    mention_log = {}    # (guild_id, user_id) -> [(ts, message, count)]
     spam_cooldown = {}  # (guild_id, user_id) -> ts
     hook_log = {}       # (guild_id, webhook_id) -> [ts]
     shield_tasks = {}   # guild_id -> automatic restore task
@@ -163,13 +164,15 @@ async def setup():
                 f"**Raid shield:** {locked_count} channels locked; automatically restores after {quiet_seconds // 60} quiet minute(s).",
             )
 
-    async def punish_mass_mentions(message, max_mentions, total_mentions):
-        message_deleted = False
-        try:
-            await message.delete()
-            message_deleted = True
-        except discord.HTTPException:
-            pass
+    async def punish_mass_mentions(message, max_mentions, total_mentions, recent=None):
+        targets = recent or [message]
+        deleted = 0
+        for target in targets:
+            try:
+                await target.delete()
+                deleted += 1
+            except discord.HTTPException:
+                pass
         timeout_result = "timed out for 1h"
         try:
             await message.author.timeout(datetime.timedelta(hours=1), reason="antiraid: mass mentions")
@@ -181,7 +184,7 @@ async def setup():
             f"**User:** {message.author.mention} (`{message.author.id}`)\n"
             f"**Channel:** {message.channel.mention}\n"
             f"**Mentions:** {total_mentions} (limit {max_mentions})\n"
-            f"**Action:** message {'deleted' if message_deleted else 'could not be deleted'}; {timeout_result}.",
+            f"**Action:** deleted {deleted}/{len(targets)} message(s); {timeout_result}.",
             colour=0xf39c12,
         )
 
@@ -251,6 +254,25 @@ async def setup():
         if max_mentions > 0 and total_mentions >= max_mentions:
             await punish_mass_mentions(message, max_mentions, total_mentions)
             return
+        if max_mentions > 0 and total_mentions:
+            mention_key = (guild.id, user.id)
+            mention_history = [
+                (ts, item, count) for ts, item, count in mention_log.get(mention_key, [])
+                if now_ts - ts <= 10 and item.id != message.id
+            ]
+            mention_history.append((now_ts, message, total_mentions))
+            mention_log[mention_key] = mention_history
+            burst_limit = max_mentions * 2
+            burst_total = sum(count for _, _, count in mention_history)
+            if burst_total >= burst_limit:
+                mention_log[mention_key] = []
+                await punish_mass_mentions(
+                    message,
+                    burst_limit,
+                    burst_total,
+                    [item for _, item, _ in mention_history],
+                )
+                return
 
         # Message flood
         s_limit = int(cfg.get("spam_msgs", 5))
