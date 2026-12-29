@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "fetch": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ]
+    },
+    "context7": {
+      "url": "https://mcp.context7.com/mcp"
+    },
+    "filesystem": {
+      "command": "uvx",
+      "args": [
+        "filesystem-mcp",
+        "/Users/duaneleo"
+      ]
+    },
+    "python": {
+      "command": "uvx",
+      "args": [
+        "mcp-run-python",
+        "stdio"
+      ]
+    },
+    "memory": {
+      "command": "uvx",
+      "args": [
+        "--with",
+        "mcp<2",
+        "mcp-memory-py"
+      ]
+    }
+  }
+}

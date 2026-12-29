@@ -1,0 +1,57 @@
+{
+  "whitelist": [
+    1514432879617118219,
+    1173597446929129475,
+    1306562465810878515,
+    1232334181456019457
+  ],
+  "log_channels": {
+    "1582408857387409521": 1584957859207315469
+  },
+  "home_channels": {},
+  "antinuke": {
+    "window": 60,
+    "punishment": "quarantine",
+    "limits": {
+      "channel_delete": 2,
+      "channel_create": 4,
+      "role_delete": 2,
+      "role_create": 4,
+      "role_update": 2,
+      "ban": 2,
+      "kick": 3,
+      "webhook_create": 2,
+      "bot_add": 1,
+      "member_prune": 1,
+      "emoji_delete": 4
+    }
+  },
+  "antiraid": {
+    "joins": 6,
+    "join_window": 10,
+    "min_account_age_days": 0,
+    "spam_msgs": 8,
+    "spam_window": 5,
+    "max_mentions": 5,
+    "shield_quiet_seconds": 300,
+    "auto_lock": true,
+    "punishment": "ban"
+  },
+  "antibot": {
+    "punish_adder": "ban"
+  },
+  "guild_scopes": {
+    "1582408857387409521": {
+      "link_block": true,
+      "gif_block": false,
+      "anti_spam": true,
+      "anti_raid": true,
+      "anti_bad_word": true,
+      "anti_pomma_ping": true,
+      "anti_nuke": true,
+      "stay_gone_members": false,
+      "staff_impersonation": true,
+      "timeout_appeals": true
+    }
+  }
+}

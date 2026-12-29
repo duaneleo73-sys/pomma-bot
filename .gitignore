@@ -1,0 +1,18 @@
+# Secrets — NEVER commit these
+.env
+.env.*
+!.env.example
+
+# Backups & caches
+*.bak
+*.bak*
+*.orig
+*.pyc
+__pycache__/
+.DS_Store
+
+# Runtime data (keep local / on host)
+memory.jsonl
+model_health.json
+state/
+backups/

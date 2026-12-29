@@ -1,0 +1,152 @@
+# Pomma
+
+Owner-only Discord agent with ONE command: `listen`. No Claude/OpenAI key needed.
+
+## Setup
+1. Create a bot at https://discord.com/developers, copy the token.
+2. Bot page: enable ALL Privileged Gateway Intents (Presence, Server Members, Message Content).
+3. Invite it with the Administrator permission (needed for it to "do everything").
+4. `pip install -r requirements.txt`
+5. Copy `.env.example` to `.env`; fill in DISCORD_TOKEN and an LLM block.
+6. `python bot.py`
+
+Put the bot's role at the top of the role list.
+
+## Usage
+listen lock the entire server              <- instant shortcut
+listen unlock everything
+listen list the locked channels             <- checks @everyone's effective posting permissions
+listen kill thread creation for every role
+listen membercount
+listen create a channel called memes under Fun and make it nsfw   <- LLM writes code
+listen ban everyone who joined in the last hour
+listen give the Mods role to everyone with the Helper role
+
+## How "everything" works
+Shortcuts handle the common stuff instantly. Everything else goes to your LLM,
+which writes discord.py code; the bot shows it, you reply "yes", it runs.
+If the code errors, the error is fed back to the LLM and it retries.
+
+## Which LLM?
+Small local models (3B) write bad code. Use qwen2.5-coder:7b or bigger with
+Ollama, or a free hosted tier (Groq, Gemini). Model names/limits on free tiers
+change, so check each provider's docs.
+
+## Safety
+Generated code runs with the bot's full permissions. Only the user IDs listed in OWNER_IDS (hardcoded in bot.py) can use it.
+Keep CONFIRM_CODE=1 unless you trust your model. A wrong guess can delete channels or ban people.
+
+## Questions, memory and saved systems
+- Plain questions ("listen explain what you just did") get a plain-text answer.
+- The bot remembers the recent conversation in each channel.
+- Ongoing things (antinuke, automod, welcome messages) are saved to `plugins/` and reload on restart.
+  `listen systems` lists them. Core protection is restored at startup; older generated systems are kept inactive in `plugins/archive/`.
+- On startup, the core protections automatically arm: antinuke, antibot, antiraid, and automod.
+  Spam messages are deleted and the sender is timed out for 10, 30, then 60 minutes; spam never triggers a kick or ban.
+- Automod also blocks scam links, unauthorized invites, configured blocked words, excessive caps, and pings to a member named Pomma.
+- `/setup` opens per-server scope toggles for link/GIF blocking, spam, raid, bad-word, Pomma ping, antinuke, stay-gone protection, staff-impersonation alerts, and timeout appeals. `/badword` manages that server's blocked-word list.
+- Raid shields restore the channel permissions they changed after five minutes with no new joins. New joins during the shield restart that timer; existing channel permission values are snapshotted so prior locks remain in place.
+- `/safedomain` manages server-specific link exceptions. An allowed domain also covers its subdomains, while known scam patterns and Discord invites stay blocked.
+- Timed-out members can use `/appeal` once per pending case. Automod DMs timeout users with instructions to run the command in Pomma's DM and include the server ID. Appeals go to the configured moderation log or directly to the server owner; moderators can approve to remove the timeout or deny it. `/setup` can turn appeals off.
+- Staff-name lookalikes trigger a security alert for review. This check does not automatically punish a member.
+- `/sethome` makes the current chat the fallback destination for security notices. `/sessions` shows recent commands for the current server.
+- CONFIRM_CODE=risky (default) only asks "yes" before code that changes things.
+  Use `always` to be asked every time, `never` to skip it.
+
+## Memory of commands
+Every command (shortcuts, code, answers, cancels, failures) is saved to `memory.jsonl` and survives restarts.
+- `listen history` (or `listen what have you done`) shows the last 10 commands.
+- `listen clear history` wipes it.
+- The AI also sees the recent ones, so "undo that" or "what did you just do" works.
+
+## Honeypot
+`listen make a honeypot` creates a channel at the top of the server. Anyone who posts there is banned
+(`...honeypot that kicks` / `...that times out` for the softer versions). You, the server owner and admins
+are exempt. Remove it with `listen remove honeypot`. The bot needs Ban Members and a role above the people it punishes.
+
+## What it asks about
+CONFIRM_CODE=risky (default): safe things (new channels/roles, messages, renames, locks) just run.
+Risky things get a plain-English explanation (no code) and wait for "yes": deleting, banning, kicking, timeouts,
+permission/role changes, hitting many members/channels at once, honeypots and other always-on systems, big purges.
+Reply "code" to the question to see the code first. "always" asks before any change; "never" never asks.
+
+## Speed and smarts
+- Bulk jobs (lock server, thread toggle, mass role/ban work) run in parallel and skip things already done.
+- The model is warmed up at startup. Questions use a short fast path; actions use the stronger prompt.
+- Generated code is checked before it runs (syntax, made-up names) and the model must fix it first.
+- Built-in security suite:
+  - `listen make an antinuke`: Wick-style antinuke with **quarantine** mode by default (strips all manageable roles, saves them to `state/quarantine.json`, assigns `Quarantined`, disconnects from voice, and protects the `Quarantined` role itself). Watches channel/role create & delete, dangerous role permission grants, bans, kicks, webhooks, prunes, emoji deletes, and rogue bots.
+  - `listen antinuke mode quarantine` / `listen antinuke mode ban`: switch between quarantine and instant ban.
+  - `listen setup quarantine` / `listen quarantine @user [reason]` / `listen unquarantine @user` / `listen quarantined`: manage quarantine manually and restore saved roles.
+  - `listen make an antibot`: immediately bans any non-whitelisted bot added by a non-trusted user, and bans the adder (configurable in `security.json`).
+  - `listen make an antiraid`: auto-locks channels and bans/kicks raiders during join bursts, stops mass mentions, message floods, and webhook spam.
+  - `listen arm security` / `listen remove security` / `listen security status`: enable, disable, or inspect all three together.
+  - `listen whitelist @user` / `listen unwhitelist @user` / `listen whitelist`: exempt trusted staff or bots.
+  - `listen set log channel #channel`: send security alert embeds there (defaults to DMing the server owner).
+  - `listen ban all bots`: ban every bot except Pomma and whitelisted bots (asks confirmation first).
+  - Slash version: `/security`.
+  - Remove individually with `listen remove antinuke`, `listen remove antibot`, or `listen remove antiraid`.
+- Optional `LLM_CODE_MODEL` in .env uses a stronger model just for writing code.
+
+## Several AI providers
+`.env` can hold `LLM_*`, `LLM2_*`, `LLM3_*`. The bot tries them in order and skips any that are busy, overloaded
+or rate-limited (for a while), so one provider having a bad moment doesn't stall the bot. `LLM_RACE=1` asks all of
+them at once and uses the first answer. Risky-action explanations now come from the same reply that writes the
+code, so they cost no extra wait.
+
+## Choosing smarter models
+Put the smartest free model first (LLM_*), then more models as backups (LLM2_* ... LLM6_*). Each model has its
+own quota, so a busy or rate-limited one is skipped and the next takes over. `LLMn_ROLE=chat|code|both` lets you
+send questions and code-writing to different providers. If a model name stops working, it was probably retired:
+check the provider's docs for the current one.
+
+## Slash commands
+Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /retry, /history, /systems,
+/remove_system, /context, /compress, /debug, /agents, /bg, /btw, /restart, /commands.
+Most slash commands only work for the users in OWNER_IDS. `/appeal` is available to members with an active timeout so they can request a review. When you invite the bot, tick BOTH the `bot` and
+`applications.commands` scopes (OAuth2 > URL Generator), or the slash commands won't show up.
+/approvals and /model changes are saved in settings.json and survive restarts.
+
+## /model
+`/model` lists the AI models in order. `/model use:LLM2` puts that provider first (pick from the dropdown).
+`/model use:LLM model:gemini-4-hydrogen` sets a different model id on a provider and tests it straight away:
+a bad name is rolled back, a busy one is kept. `code_model:` sets the model used for writing code.
+`/model reset:True` goes back to what .env says. Changes are saved in settings.json.
+
+## Skills (saved playbooks)
+- `listen save that as raid mode` saves your last request. `listen save the last 3 as raid mode` saves three.
+- `listen make a skill called raid mode that locks the server and sets slowmode to 30` saves a description.
+- `listen run raid mode` (or just `listen raid mode`) runs it. Risky steps still ask first.
+- `listen skills` lists them, `listen forget skill raid mode` deletes one.
+- Slash versions: /skills, /skill, /skill_save, /skill_add, /skill_remove. Saved in skills.json.
+
+## More systems
+- Automod deletes scam/phishing links, unauthorized invites, excessive caps, configured blocked words (`state/automod_words.json`), spam bursts, and pings to Pomma. Spam gets 10/30/60 minute timeouts by strike; other rule violations are deleted and reach a timeout on strike 3.
+- `listen modlog`: logs deleted/edited messages, joins/leaves, bans, and unbans to your security log channel.
+- `listen welcome #channel`: welcomes new human members in that channel.
+- `listen autorole @role`: gives a role to new human members automatically.
+- `listen backup server` / `listen backup`: saves a snapshot of roles, categories, and channels to `backups/<guild_id>.json`.
+
+## MCP (Model Context Protocol)
+MCP servers give the bot extra tools (web pages, files, memory, git...). Connected tool names, descriptions, and required arguments are shown to the AI. The bot recalls relevant `llm` skills as guidance for matching requests, but it only runs a saved playbook when you ask.
+can be called from generated code with `await mcp_call(server, tool, args)`. That counts as risky, so it asks first.
+
+From Discord (or `/mcp`):
+- `listen mcp add fetch uvx mcp-server-fetch`        reads web pages (needs `uv` on the bot's computer)
+- `listen mcp add memory npx -y @modelcontextprotocol/server-memory`   (needs Node.js)
+- `listen mcp add files npx -y @modelcontextprotocol/server-filesystem /path/to/a/folder`
+- `listen mcp add git uvx mcp-server-git --repository /path/to/repo`
+- `listen mcp add docs https://mcp.context7.com/mcp`   a remote server, no install
+- `listen mcp` lists them, `listen mcp tools` lists tools, `listen mcp reload` reconnects everything
+- `listen mcp call fetch.fetch {"url": "https://example.com"}` runs one tool directly
+- `listen mcp remove fetch`
+
+Adding a local server runs its command on the bot's computer, so the bot asks first (unless approvals are off).
+Keep secrets (API keys) out of chat: put `env` / `headers` in `mcp.json` by hand instead of `--env` / `--header`.
+`mcp.json` holds the saved list (stdio or HTTP JSON-RPC 2.0, no extra dependencies):
+```json
+{ "mcpServers": { "fetch": { "command": "uvx", "args": ["mcp-server-fetch"] } } }
+```
+
+## Plugin state
+Always-on plugins can persist JSON data across restarts using `load_state(name)` and `save_state(name, data)` (stored in `state/`).

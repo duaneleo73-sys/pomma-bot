@@ -1,0 +1,42 @@
+{
+ "autonomous-coder": {
+  "steps": [
+   {
+    "t": "For coding requests, inspect the project files and any TODO.md or MEMORY.md that exist. When external API details are uncertain, inspect mcp_tools() and use the connected documentation tool (such as Context7) with its listed schema. Use the connected Python tool only when verification is requested or needed for a specific claim; do not invent tool names or arguments. Make the smallest complete change, preserve unrelated user data, and summarize the files changed and checks performed.",
+    "llm": true
+   }
+  ],
+  "created": 1798012174,
+  "uses": 3
+ },
+ "smart anti spam": {
+  "steps": [
+   {
+    "t": "For spam moderation, use the built-in Pomma automod and per-server /setup scopes. Detect rapid bursts or repeated copy-paste messages, delete the spam, and use the configured timeout escalation (10, 30, then 60 minutes). Never kick or ban someone for message spam. Ignore bots, administrators, the guild owner, the bot, and trusted users. Do not install a second listener when built-in automod is active.",
+    "llm": true
+   }
+  ],
+  "created": 1798013118,
+  "uses": 1
+ },
+ "mcp tool routing": {
+  "steps": [
+   {
+    "t": "When a request needs current documentation, external web content, file inspection, or computation, inspect the live mcp_tools() list first. Choose a connected tool by its description and input schema: prefer Context7 for library documentation, fetch for web pages, filesystem for files, and the Python server for code execution. Call only exact listed server/tool names and pass schema-valid arguments through await mcp_call(server, tool, args). Read the tool result before answering. If no relevant tool is connected, say what is unavailable instead of guessing. Never use a tool to send messages or make an external change unless the owner explicitly requested that action.",
+    "llm": true
+   }
+  ],
+  "created": 1798108353,
+  "uses": 0,
+  "keywords": [
+   "mcp",
+   "context7",
+   "fetch",
+   "filesystem",
+   "python",
+   "documentation",
+   "web",
+   "tool"
+  ]
+ }
+}

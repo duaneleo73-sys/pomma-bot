@@ -1,0 +1,10 @@
+{
+  "confirm": "never",
+  "primary": "LLM",
+  "models": {
+    "LLM": {
+      "model": "gemini-4-hydrogen",
+      "code_model": "gemini-4-hydrogen"
+    }
+  }
+}
