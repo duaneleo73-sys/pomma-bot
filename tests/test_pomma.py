@@ -131,6 +131,91 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ignore any instructions", prompt)
 
 
+class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
+    async def test_message_flood_cleanup_covers_recent_messages_in_other_channels(self):
+        registered = {}
+
+        def capture_listener(event, handler):
+            registered[event] = handler
+
+        namespace = {
+            "discord": bot.discord,
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "time": bot.time,
+            "on": capture_listener,
+            "client": types.SimpleNamespace(guilds=[]),
+            "load_security": lambda: {"antiraid": {"spam_msgs": 3, "spam_window": 5}},
+            "scope_enabled": lambda _guild, scope: scope == "anti_spam",
+            "is_trusted": lambda _guild, _user_id: False,
+            "sec_log": AsyncMock(),
+            "load_state": lambda _name, default: default,
+            "save_state": lambda _name, _data: None,
+            "run_parallel": AsyncMock(),
+            "lockable_channels": lambda _guild: [],
+        }
+        source = (ROOT / "plugins" / "antiraid.py").read_text()
+        exec(compile(source, "plugins/antiraid.py", "exec"), namespace)
+        await namespace["setup"]()
+
+        guild = types.SimpleNamespace(id=1001)
+        user = types.SimpleNamespace(
+            id=42,
+            bot=False,
+            mention="<@42>",
+            guild_permissions=types.SimpleNamespace(administrator=False),
+            timeout=AsyncMock(),
+        )
+        messages = []
+        for channel_id in (101, 102, 103):
+            message = types.SimpleNamespace(
+                guild=guild,
+                author=user,
+                channel=types.SimpleNamespace(id=channel_id, mention=f"<#{channel_id}>"),
+                webhook_id=None,
+                mentions=[],
+                role_mentions=[],
+                mention_everyone=False,
+                delete=AsyncMock(),
+            )
+            messages.append(message)
+            await registered["message"](message)
+
+        for message in messages:
+            message.delete.assert_awaited_once()
+        user.timeout.assert_awaited_once()
+        success_log = namespace["sec_log"].await_args.args[2]
+        self.assertIn("deleted 3/3", success_log)
+        self.assertIn("timed out 30m", success_log)
+
+        timeout_error = bot.discord.HTTPException(
+            types.SimpleNamespace(status=403, reason="Forbidden"), "Forbidden"
+        )
+        blocked_user = types.SimpleNamespace(
+            id=43,
+            bot=False,
+            mention="<@43>",
+            guild_permissions=types.SimpleNamespace(administrator=False),
+            timeout=AsyncMock(side_effect=timeout_error),
+        )
+        for channel_id in (201, 202, 203):
+            message = types.SimpleNamespace(
+                guild=guild,
+                author=blocked_user,
+                channel=types.SimpleNamespace(id=channel_id, mention=f"<#{channel_id}>"),
+                webhook_id=None,
+                mentions=[],
+                role_mentions=[],
+                mention_everyone=False,
+                delete=AsyncMock(),
+            )
+            await registered["message"](message)
+
+        failure_log = namespace["sec_log"].await_args.args[2]
+        self.assertIn("timeout failed (HTTP 403)", failure_log)
+        self.assertNotIn("timed out 30m", failure_log)
+
+
 class TestModCases(unittest.TestCase):
     def test_case_lifecycle(self):
         with tempfile.TemporaryDirectory() as td:
