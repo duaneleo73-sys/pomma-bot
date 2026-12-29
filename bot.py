@@ -376,7 +376,8 @@ async def act_demote(msg, member=None, target=None, **_):
     if isinstance(query, discord.Member):
         target_member = query
     else:
-        target_member = find_member(query or "", guild)
+        fm, _, _ = make_helpers(guild)
+        target_member = fm(query or "", guild)
     if target_member is None:
         return "I couldn't find that server member, sir. Give me their username or mention."
     if (target_member.id == guild.owner_id or target_member.id in OWNER_IDS or
