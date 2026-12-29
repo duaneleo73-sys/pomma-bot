@@ -3,7 +3,7 @@
 async def setup():
     join_log = {}       # guild_id -> [(ts, member_id)]
     raid_cooldown = {}  # guild_id -> ts
-    msg_log = {}        # (guild_id, user_id) -> [ts]
+    msg_log = {}        # (guild_id, user_id) -> [(ts, message)]
     spam_cooldown = {}  # (guild_id, user_id) -> ts
     hook_log = {}       # (guild_id, webhook_id) -> [ts]
     shield_tasks = {}   # guild_id -> automatic restore task
@@ -254,26 +254,31 @@ async def setup():
         ukey = (guild.id, user.id)
         if now_ts - spam_cooldown.get(ukey, 0) < 15:
             return
-        hist = [t for t in msg_log.get(ukey, []) if now_ts - t <= s_window]
-        hist.append(now_ts)
+        hist = [(ts, item) for ts, item in msg_log.get(ukey, []) if now_ts - ts <= s_window]
+        hist.append((now_ts, message))
         msg_log[ukey] = hist
         if len(hist) >= s_limit:
+            recent_messages = [item for _, item in hist]
             spam_cooldown[ukey] = now_ts
             msg_log[ukey] = []
             try:
                 await user.timeout(datetime.timedelta(minutes=30), reason="antiraid: message flood")
             except discord.HTTPException:
                 pass
-            try:
-                await message.channel.purge(limit=s_limit + 2, check=lambda m: m.author.id == user.id)
-            except discord.HTTPException:
-                pass
+            deleted = 0
+            for flooded_message in recent_messages:
+                try:
+                    await flooded_message.delete()
+                    deleted += 1
+                except discord.HTTPException:
+                    pass
             await sec_log(
                 guild,
                 "Spam Flood Stopped",
                 f"**User:** {user.mention} (`{user.id}`)\n"
                 f"**Channel:** {message.channel.mention}\n"
-                f"**Burst:** {s_limit}+ messages in {s_window}s — purged & timed out 30m.",
+                f"**Burst:** {s_limit}+ messages in {s_window}s — deleted {deleted}/{len(recent_messages)} "
+                "recent posts across channels and timed out 30m.",
                 colour=0xf39c12,
             )
 

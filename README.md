@@ -79,7 +79,7 @@ Reply "code" to the question to see the code first. "always" asks before any cha
   - `listen antinuke mode quarantine` / `listen antinuke mode ban`: switch between quarantine and instant ban.
   - `listen setup quarantine` / `listen quarantine @user [reason]` / `listen unquarantine @user` / `listen quarantined`: manage quarantine manually and restore saved roles.
   - `listen make an antibot`: immediately bans any non-whitelisted bot added by a non-trusted user, and bans the adder (configurable in `security.json`).
-  - `listen make an antiraid`: auto-locks channels and bans/kicks raiders during join bursts, stops mass mentions, message floods, and webhook spam.
+  - `listen make an antiraid`: auto-locks channels and bans/kicks raiders during join bursts, stops mass mentions, message floods (deleting the user's recent burst across channels), and webhook spam.
   - `listen arm security` / `listen remove security` / `listen security status`: enable, disable, or inspect all three together.
   - `listen whitelist @user` / `listen unwhitelist @user` / `listen whitelist`: exempt trusted staff or bots.
   - `listen set log channel #channel`: send security alert embeds there (defaults to DMing the server owner).
