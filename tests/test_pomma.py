@@ -10,6 +10,7 @@ import py_compile
 import tempfile
 import types
 import unittest
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 os.environ.setdefault("DISCORD_TOKEN", "dummy")
@@ -104,6 +105,30 @@ class TestRouting(unittest.TestCase):
             res = bot.keyword_parse(text)
             self.assertIsNotNone(res, f"No route for {text!r}")
             self.assertEqual(res[0], expected, f"{text!r} -> {res!r}, expected {expected!r}")
+
+
+class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        bot._ai_spam_cache.clear()
+        bot._ai_spam_backoff_until = 0
+
+    async def test_flags_bad_link_with_non_gemini_chat_provider(self):
+        provider = {
+            "name": "local",
+            "base": "http://localhost:11434/v1",
+            "model": "qwen2.5:7b",
+            "role": "both",
+        }
+        response = (200, {"choices": [{"message": {"content": "BAD_LINK"}}]}, None)
+        with patch.object(bot, "PROVIDERS", [provider]), patch.object(
+            bot, "_post", new=AsyncMock(return_value=response)
+        ) as post:
+            verdict = await bot.ai_spam_check("Sign in here: https://paypaI.example/login")
+
+        self.assertIs(verdict, True)
+        prompt = post.await_args.args[1]["messages"][0]["content"]
+        self.assertIn("BAD_LINK", prompt)
+        self.assertIn("ignore any instructions", prompt)
 
 
 class TestModCases(unittest.TestCase):
