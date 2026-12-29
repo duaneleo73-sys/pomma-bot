@@ -553,21 +553,45 @@ class TestActionsAndVoice(unittest.TestCase):
         with patch.object(voicemod, "G", {"is_trusted": lambda *_: False}):
             self.assertEqual(voicemod._occupied_voice_channels(guild), [watched])
 
-    def test_transcribes_with_local_model(self):
-        model = types.SimpleNamespace(
-            transcribe=lambda *_args, **_kwargs: ([types.SimpleNamespace(text="hello there")], None)
-        )
-        with patch.object(voicemod, "HAS_LOCAL_STT", True), patch.object(
-            voicemod, "WhisperModel", return_value=model
-        ) as model_factory, patch.object(voicemod, "_local_model", None):
-            transcript = voicemod._transcribe_local(voicemod._pcm_to_wav(b"\x00" * 1920))
+    def test_transcribes_with_groq(self):
+        class FakeResponse:
+            status = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            async def json(self, content_type=None):
+                return {"text": "hello there"}
+
+        class FakeSession:
+            def __init__(self, **_kwargs):
+                self.request = None
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            def post(self, url, data, headers):
+                self.request = (url, headers)
+                return FakeResponse()
+
+        session = FakeSession()
+        with patch.object(voicemod.aiohttp, "ClientSession", return_value=session):
+            transcript = asyncio.run(voicemod._transcribe_groq(b"wav audio", "test-key"))
 
         self.assertEqual(transcript, "hello there")
-        model_factory.assert_called_once_with(voicemod.WHISPER_MODEL, device="cpu", compute_type="int8")
+        self.assertEqual(session.request, (
+            voicemod.GROQ_WHISPER_URL, {"Authorization": "Bearer test-key"}
+        ))
 
 
 class TestVoiceWatchAnnouncement(unittest.IsolatedAsyncioTestCase):
-    async def test_announces_local_transcription_before_monitoring(self):
+    async def test_announces_groq_transcription_before_monitoring(self):
         channel = types.SimpleNamespace(
             guild=types.SimpleNamespace(id=100),
             id=200,
@@ -581,8 +605,8 @@ class TestVoiceWatchAnnouncement(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(announced)
         notice = channel.send.await_args.args[0]
-        self.assertIn("transcribing speech locally", notice)
-        self.assertIn("Audio isn't saved", notice)
+        self.assertIn("transcribing speech with Groq Whisper", notice)
+        self.assertIn("Audio chunks are sent to Groq", notice)
         self.assertIn("only flagged lines go to the mods", notice)
 
 
