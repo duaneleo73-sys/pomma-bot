@@ -100,11 +100,59 @@ class TestRouting(unittest.TestCase):
             ("voicemod on", "voicemod"),
             ("is there a rival discord server called evil", "find_server"),
             ("see if there is a rivals discord server called evil", "find_server"),
+            ("show me the last edited messages", "message_changes"),
+            ("show me the last deleted messages", "message_changes"),
+            ("show me the last edited/deleted messages", "message_changes"),
         ]
         for text, expected in cases:
             res = bot.keyword_parse(text)
             self.assertIsNotNone(res, f"No route for {text!r}")
             self.assertEqual(res[0], expected, f"{text!r} -> {res!r}, expected {expected!r}")
+
+
+class TestMessageChanges(unittest.IsolatedAsyncioTestCase):
+    async def test_records_and_shows_edits_and_deletions(self):
+        class Author:
+            id = 7
+            bot = False
+
+            def __str__(self):
+                return "ModUser"
+
+        guild = FakeGuild()
+        channel = types.SimpleNamespace(id=200, name="general")
+        author = Author()
+        before = types.SimpleNamespace(
+            guild=guild, channel=channel, author=author, id=1, content="before edit"
+        )
+        after = types.SimpleNamespace(
+            guild=guild, channel=channel, author=author, id=1, content="after edit"
+        )
+        deleted = types.SimpleNamespace(
+            guild=guild, channel=channel, author=author, id=2, content="deleted text"
+        )
+        changes = {}
+        with patch.object(bot, "message_changes", changes), patch.object(bot, "save_state"):
+            await bot.on_message_edit(before, after)
+            await bot.on_message_delete(deleted)
+            result = await bot.act_message_changes(types.SimpleNamespace(guild=guild))
+
+        self.assertEqual([entry["type"] for entry in changes[str(guild.id)]], ["edited", "deleted"])
+        self.assertIn("before edit", result)
+        self.assertIn("after edit", result)
+        self.assertIn("deleted text", result)
+        self.assertIn("<#200>", result)
+
+    async def test_records_uncached_deletions_without_claiming_content(self):
+        changes = {}
+        payload = types.SimpleNamespace(
+            guild_id=1001, channel_id=200, message_id=3, cached_message=None
+        )
+        with patch.object(bot, "message_changes", changes), patch.object(bot, "save_state"):
+            await bot.on_raw_message_delete(payload)
+            result = await bot.act_message_changes(types.SimpleNamespace(guild=FakeGuild()))
+
+        self.assertIn("Text unavailable", result)
 
 
 class TestConversationMemory(unittest.IsolatedAsyncioTestCase):

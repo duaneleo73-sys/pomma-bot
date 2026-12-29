@@ -16,6 +16,7 @@ Put the bot's role at the top of the role list.
 listen lock the entire server              <- instant shortcut
 listen unlock everything
 listen list the locked channels             <- checks @everyone's effective posting permissions
+listen show the last edited/deleted messages
 listen kill thread creation for every role
 listen membercount
 listen create a channel called memes under Fun and make it nsfw   <- LLM writes code
@@ -123,6 +124,7 @@ a bad name is rolled back, a busy one is kept. `code_model:` sets the model used
 ## More systems
 - Automod deletes scam/phishing links, unauthorized invites, excessive caps, configured blocked words (`state/automod_words.json`), spam bursts, and pings to Pomma. Spam gets 10/30/60 minute timeouts by strike; other rule violations are deleted and reach a timeout on strike 3.
 - `listen modlog`: logs deleted/edited messages, joins/leaves, bans, and unbans to your security log channel.
+- `listen show the last edited/deleted messages`: shows recent edits and deletions from this server. Pomma keeps up to 25 changes per server locally; uncached deletions show that their text is unavailable.
 - `listen welcome #channel`: welcomes new human members in that channel.
 - `listen autorole @role`: gives a role to new human members automatically.
 - `listen backup server` / `listen backup`: saves a snapshot of roles, categories, and channels to `backups/<guild_id>.json`.
