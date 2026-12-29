@@ -740,7 +740,7 @@ SAFE_NAMES = set(dir(builtins)) | {
     "load_security", "is_trusted", "sec_log", "scope_enabled", "lock_channel", "lockable_channels", "time", "unicodedata",
     "load_state", "save_state", "mcp_call", "mcp_tools", "check_discord_server",
     "quarantine_member", "unquarantine_member", "ensure_quarantine_role", "grant_role",
-    "is_protected_rank"}
+    "is_protected_rank", "ai_spam_check"}
 
 
 def check_code(code: str):
