@@ -1,0 +1,195 @@
+"""
+Comprehensive zero-network unit test suite for Pomma.
+Run with: python3 tests/test_pomma.py
+"""
+import asyncio
+import datetime
+import json
+import os
+import py_compile
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("DISCORD_TOKEN", "dummy")
+
+ROOT = Path(__file__).resolve().parent.parent
+import sys
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import bot
+import backup_restore
+import extras
+import giveaways
+import modcases
+import tickets
+import voicemod
+
+
+class FakeGuild:
+    def __init__(self, gid=1001, name="Test Guild"):
+        self.id = gid
+        self.name = name
+        self.owner_id = 1
+        self.members = []
+        self.roles = []
+        self.text_channels = []
+        self.voice_channels = []
+        self.categories = []
+        self.channels = []
+        self.premium_tier = 1
+        self.premium_subscription_count = 3
+        self.verification_level = "medium"
+        self.member_count = 42
+        self.created_at = datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc)
+        self.me = None
+
+
+class TestCompileAndPlugins(unittest.TestCase):
+    def test_all_modules_compile(self):
+        mods = [
+            "bot.py", "extras.py", "modcases.py", "tickets.py",
+            "backup_restore.py", "giveaways.py", "voicemod.py",
+            "modeldoctor.py", "selfcode.py", "mcp_client.py", "main.py",
+        ]
+        for m in mods:
+            p = ROOT / m
+            if p.exists():
+                py_compile.compile(str(p), doraise=True)
+
+    def test_all_active_plugins_pass_check_code(self):
+        for f in sorted((ROOT / "plugins").glob("*.py")):
+            prob = bot.check_code(f.read_text())
+            self.assertIsNone(prob, f"{f.name} failed check_code: {prob}")
+
+    def test_check_code_catches_bare_guild_in_setup(self):
+        bad = "async def setup():\n    async def h(m):\n        return guild.id\n    on('message', h)\n"
+        prob = bot.check_code(bad)
+        self.assertIsNotNone(prob)
+        self.assertIn("guild", prob)
+
+
+class TestRouting(unittest.TestCase):
+    def test_all_routes(self):
+        cases = [
+            ("promote @alice", "promote"),
+            ("rank up 12345", "promote"),
+            ("demote 12345", "demote"),
+            ("serverinfo", "serverinfo"),
+            ("whois 12345", "whois"),
+            ("userinfo", "whois"),
+            ("warn 12345 spamming", "warn"),
+            ("warnings 12345", "warnings"),
+            ("clearwarnings 12345", "clearwarnings"),
+            ("case #4", "case"),
+            ("reason 4 updated reason", "reason"),
+            ("modstats", "modstats"),
+            ("setup tickets", "setup_tickets"),
+            ("setup tickets #support", "setup_tickets"),
+            ("close ticket", "close_ticket"),
+            ("ticket stats", "ticket_stats"),
+            ("backup now", "backup_now"),
+            ("backup list", "backup_list"),
+            ("restore missing", "restore_missing"),
+            ("giveaway 10m Nitro", "giveaway"),
+            ("reroll 123456789", "reroll"),
+            ("voicemod", "voicemod"),
+            ("voicemod on", "voicemod"),
+            ("is there a rival discord server called evil", "find_server"),
+            ("see if there is a rivals discord server called evil", "find_server"),
+        ]
+        for text, expected in cases:
+            res = bot.keyword_parse(text)
+            self.assertIsNotNone(res, f"No route for {text!r}")
+            self.assertEqual(res[0], expected, f"{text!r} -> {res!r}, expected {expected!r}")
+
+
+class TestModCases(unittest.TestCase):
+    def test_case_lifecycle(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig = modcases.CASES_FILE
+            modcases.CASES_FILE = Path(td) / "modcases.json"
+            try:
+                c1 = modcases.add_case(10, "warn", 200, "alice", 1, "owner", "first warning")
+                c2 = modcases.add_case(10, "warn", 200, "alice", 1, "owner", "second warning")
+                self.assertEqual(c1["id"], 1)
+                self.assertEqual(c2["id"], 2)
+                self.assertEqual(len(modcases.get_cases(10, target_id=200, active_only=True)), 2)
+
+                updated = modcases.update_case_reason(10, 1, "fixed reason")
+                self.assertEqual(updated["reason"], "fixed reason")
+                self.assertEqual(modcases.get_case(10, 1)["reason"], "fixed reason")
+
+                cleared = modcases.clear_warnings(10, 200)
+                self.assertEqual(cleared, 2)
+                self.assertEqual(len(modcases.get_cases(10, target_id=200, active_only=True)), 0)
+                self.assertEqual(len(modcases.get_cases(10, target_id=200, active_only=False)), 2)
+            finally:
+                modcases.CASES_FILE = orig
+
+
+class TestGiveaways(unittest.TestCase):
+    def test_parse_duration(self):
+        self.assertEqual(giveaways.parse_duration("30s"), 30)
+        self.assertEqual(giveaways.parse_duration("10m"), 600)
+        self.assertEqual(giveaways.parse_duration("2h"), 7200)
+        self.assertEqual(giveaways.parse_duration("1d"), 86400)
+        self.assertEqual(giveaways.parse_duration("1h30m"), 5400)
+        self.assertEqual(giveaways.parse_duration("1s"), 10)  # minimum clamp
+        self.assertIsNone(giveaways.parse_duration("invalid"))
+
+    def test_pick_winner(self):
+        self.assertIsNone(giveaways.pick_winner([]))
+        self.assertIn(giveaways.pick_winner([1, 2, 3]), [1, 2, 3])
+
+
+class TestBackupRestore(unittest.TestCase):
+    def test_diff_missing(self):
+        g = FakeGuild()
+        snap = {
+            "roles": [{"name": "Mods"}, {"name": "VIP"}],
+            "categories": [{"name": "General"}, {"name": "Staff"}],
+            "channels": [
+                {"name": "chat", "type": "text"},
+                {"name": "staff-chat", "type": "text"},
+            ],
+        }
+        g.roles = [types.SimpleNamespace(name="Mods")]
+        g.categories = [types.SimpleNamespace(name="General")]
+        g.channels = [types.SimpleNamespace(name="chat", type="text")]
+        # isinstance(c, CategoryChannel) returns False for SimpleNamespace
+        missing = backup_restore.diff_missing(g, snap)
+        self.assertEqual([r["name"] for r in missing["roles"]], ["VIP"])
+        self.assertEqual([c["name"] for c in missing["categories"]], ["Staff"])
+        self.assertEqual([c["name"] for c in missing["channels"]], ["staff-chat"])
+
+
+class TestActionsAndVoice(unittest.TestCase):
+    def test_demote_promote_serverinfo_whois(self):
+        g = FakeGuild()
+        msg = types.SimpleNamespace(guild=g, author=types.SimpleNamespace(id=2))
+        self.assertIn("couldn't find", asyncio.run(bot.act_demote(msg, target="12345")))
+        self.assertIn("couldn't find", asyncio.run(extras.act_promote(msg, target="12345")))
+        self.assertIn("**Test Guild**", asyncio.run(extras.act_serverinfo(msg)))
+        self.assertIn("couldn't find", asyncio.run(extras.act_whois(msg, target="12345")))
+
+    def test_voicemod_helpers(self):
+        self.assertIsNone(voicemod._match_heavy_swear("good morning everyone"))
+        self.assertEqual(voicemod._match_heavy_swear("go kill yourself"), "kill yourself")
+        self.assertGreater(len(voicemod._pcm_to_wav(b"\x00" * 1920)), 1920)
+
+
+class TestOnReadyHooksAreAsync(unittest.TestCase):
+    def test_extra_on_ready_are_coroutines(self):
+        import inspect
+        for fn in bot.client.extra.get("on_ready", []):
+            self.assertTrue(
+                inspect.iscoroutinefunction(fn),
+                f"on_ready hook {fn} must be async def",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

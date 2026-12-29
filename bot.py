@@ -4567,5 +4567,13 @@ except Exception:
     print("extras.py failed to load; the bot continues without it.")
 
 
+for _ext in ("modcases", "tickets", "backup_restore", "giveaways"):
+    try:
+        __import__(_ext).init(globals())
+    except Exception:
+        traceback.print_exc()
+        print(f"{_ext}.py failed to load; the bot continues without it.")
+
+
 if __name__ == "__main__":
     client.run(TOKEN)

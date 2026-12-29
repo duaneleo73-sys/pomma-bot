@@ -150,3 +150,17 @@ Keep secrets (API keys) out of chat: put `env` / `headers` in `mcp.json` by hand
 
 ## Plugin state
 Always-on plugins can persist JSON data across restarts using `load_state(name)` and `save_state(name, data)` (stored in `state/`).
+
+## Built-in Extension Modules
+- **Moderation Cases & Warnings (`modcases.py`)**: `listen warn @user <reason>` (auto-timeouts at 3 and 5 active warnings), `listen warnings @user`, `listen clearwarnings @user`, `listen case <id>`, `listen reason <id> <new>`, `listen modstats [@user]`, plus `/warn`, `/warnings`, `/clearwarnings`, `/case`.
+- **Support Tickets (`tickets.py`)**: `listen setup tickets [#channel]` posts a persistent **Open Ticket** button panel (creates private `#ticket-0001` channels with **Claim** / **Close** buttons and saves transcripts to `state/transcripts/`). Also `listen close ticket` and `listen ticket stats`.
+- **Auto-Backup & Restore (`backup_restore.py`)**: automatic 6-hour snapshots (roles, categories, channels, and role overwrites; keeps last 5 per server), plus `listen backup now`, `listen backup list`, and `listen restore missing` (recreates only missing items, never deletes existing ones).
+- **Giveaways (`giveaways.py`)**: `listen giveaway <duration> <prize>` / `/giveaway` (persistent **Join Giveaway** button + automatic winner draw surviving restarts) and `listen reroll <message_id>`.
+- **Staff & Info (`extras.py`)**: `listen promote @member` / `/promote`, `listen serverinfo` / `/serverinfo`, `listen whois @member` / `/whois`.
+- **Voice Moderation (`voicemod.py`)**: auto-joins voice when a non-bot member joins, transcribes speech via Groq Whisper, server-mutes heavy swearing (`listen voicemod status|on|off|add|remove|unmute`).
+
+## Tests
+Run the zero-network unit test suite with:
+```bash
+python3 tests/test_pomma.py
+```
