@@ -9,6 +9,7 @@ voicemod.py: automatic voice moderation for Pomma.
 Commands:
   listen voicemod status              show whether voice mod is active & dependencies are installed
   listen voicemod on / off            enable or disable auto-join voice moderation
+  /voicemod on / off / status          slash-command equivalents
   listen voicemod add <word>          add a blocked word/phrase
   listen voicemod remove <word>       remove a blocked word/phrase
   listen voicemod unmute @user        remove server voice mute from a member

@@ -4233,6 +4233,36 @@ async def s_history(i: discord.Interaction):
     await ctx.reply(await act_history(ctx))
 
 
+voicemod_group = discord.app_commands.Group(name="voicemod", description="Control voice moderation")
+
+
+@voicemod_group.command(name="on", description="Enable voice moderation")
+@discord.app_commands.guild_only()
+@discord.app_commands.check(_owner_check)
+async def s_voicemod_on(i: discord.Interaction):
+    ctx = await _begin(i)
+    await ctx.reply(await ACTIONS["voicemod"](ctx, mode="on"))
+
+
+@voicemod_group.command(name="off", description="Disable voice moderation")
+@discord.app_commands.guild_only()
+@discord.app_commands.check(_owner_check)
+async def s_voicemod_off(i: discord.Interaction):
+    ctx = await _begin(i)
+    await ctx.reply(await ACTIONS["voicemod"](ctx, mode="off"))
+
+
+@voicemod_group.command(name="status", description="Show voice moderation status")
+@discord.app_commands.guild_only()
+@discord.app_commands.check(_owner_check)
+async def s_voicemod_status(i: discord.Interaction):
+    ctx = await _begin(i)
+    await ctx.reply(await ACTIONS["voicemod"](ctx, mode="status"))
+
+
+client.tree.add_command(voicemod_group)
+
+
 @slash("systems", "List the always-on systems (honeypot, antinuke...)")
 async def s_systems(i: discord.Interaction):
     ctx = await _begin(i)
@@ -4741,7 +4771,7 @@ async def s_commands(i: discord.Interaction):
         "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
         "**Setup:** `/setup` per-server moderation scopes, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
         "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"
-        "**More systems:** `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
+        "**More systems:** `/voicemod on|off|status`, `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
         "**MCP:** `/mcp` (list, reload, tools, add, remove), `listen mcp add <name> <command or url>`, `listen mcp call <server>.<tool> {json}`\n"
         "**Risky actions:** `/approve` `/deny` `/approvals` (when it asks first)\n"
         "**Work:** `/bg` run in background, `/agents` what's running, `/retry` repeat last, `/btw` side question\n"
