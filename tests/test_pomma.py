@@ -537,6 +537,54 @@ class TestActionsAndVoice(unittest.TestCase):
         self.assertEqual(voicemod._match_heavy_swear("go kill yourself"), "kill yourself")
         self.assertGreater(len(voicemod._pcm_to_wav(b"\x00" * 1920)), 1920)
 
+    def test_voice_watch_skips_channels_with_moderators(self):
+        guild = FakeGuild()
+        human = types.SimpleNamespace(
+            id=2, guild=guild, bot=False,
+            guild_permissions=types.SimpleNamespace(manage_messages=False),
+        )
+        moderator = types.SimpleNamespace(
+            id=3, guild=guild, bot=False,
+            guild_permissions=types.SimpleNamespace(manage_messages=True),
+        )
+        watched = types.SimpleNamespace(id=10, position=0, members=[human])
+        moderated = types.SimpleNamespace(id=11, position=1, members=[human, moderator])
+        guild.voice_channels = [watched, moderated]
+        with patch.object(voicemod, "G", {"is_trusted": lambda *_: False}):
+            self.assertEqual(voicemod._occupied_voice_channels(guild), [watched])
+
+    def test_transcribes_with_local_model(self):
+        model = types.SimpleNamespace(
+            transcribe=lambda *_args, **_kwargs: ([types.SimpleNamespace(text="hello there")], None)
+        )
+        with patch.object(voicemod, "HAS_LOCAL_STT", True), patch.object(
+            voicemod, "WhisperModel", return_value=model
+        ) as model_factory, patch.object(voicemod, "_local_model", None):
+            transcript = voicemod._transcribe_local(voicemod._pcm_to_wav(b"\x00" * 1920))
+
+        self.assertEqual(transcript, "hello there")
+        model_factory.assert_called_once_with(voicemod.WHISPER_MODEL, device="cpu", compute_type="int8")
+
+
+class TestVoiceWatchAnnouncement(unittest.IsolatedAsyncioTestCase):
+    async def test_announces_local_transcription_before_monitoring(self):
+        channel = types.SimpleNamespace(
+            guild=types.SimpleNamespace(id=100),
+            id=200,
+            name="voice",
+            send=AsyncMock(),
+        )
+        with patch.object(voicemod, "_announcement_times", {}), patch.object(
+            voicemod, "_announcement_failures", {}
+        ):
+            announced = await voicemod._announce_watch_start(channel)
+
+        self.assertTrue(announced)
+        notice = channel.send.await_args.args[0]
+        self.assertIn("transcribing speech locally", notice)
+        self.assertIn("Audio isn't saved", notice)
+        self.assertIn("only flagged lines go to the mods", notice)
+
 
 class TestOnReadyHooksAreAsync(unittest.TestCase):
     def test_extra_on_ready_are_coroutines(self):
