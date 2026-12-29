@@ -296,7 +296,8 @@ async def _announce_watch_start(channel: discord.VoiceChannel) -> bool:
         "\U0001f399\ufe0f **Voice watch is on in this channel.** No moderator is here, so I'm "
         "transcribing speech with Groq Whisper to catch slurs and heavy swearing. Audio chunks "
         "are sent to Groq; Pomma doesn't save them, and only flagged lines go to the mods. "
-        "Heavy-swearing detections can be voice-muted. I leave when a moderator joins."
+        "**Warning:** detected heavy swearing or slurs from non-moderators trigger an automatic "
+        "server mute. I leave when a moderator joins."
     )
     try:
         await channel.send(notice, allowed_mentions=discord.AllowedMentions.none())

@@ -608,6 +608,8 @@ class TestVoiceWatchAnnouncement(unittest.IsolatedAsyncioTestCase):
         self.assertIn("transcribing speech with Groq Whisper", notice)
         self.assertIn("Audio chunks are sent to Groq", notice)
         self.assertIn("only flagged lines go to the mods", notice)
+        self.assertIn("trigger an automatic", notice)
+        self.assertIn("server mute", notice)
 
 
 class TestOnReadyHooksAreAsync(unittest.TestCase):
