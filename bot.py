@@ -1847,6 +1847,7 @@ async def setup():
     join_log = {}       # guild_id -> [(ts, member_id)]
     raid_cooldown = {}  # guild_id -> ts
     msg_log = {}        # (guild_id, user_id) -> [(ts, message)]
+    mention_log = {}    # (guild_id, user_id) -> [(ts, message, count)]
     spam_cooldown = {}  # (guild_id, user_id) -> ts
     hook_log = {}       # (guild_id, webhook_id) -> [ts]
     shield_tasks = {}   # guild_id -> automatic restore task
@@ -2006,13 +2007,15 @@ async def setup():
                 f"**Raid shield:** {locked_count} channels locked; automatically restores after {quiet_seconds // 60} quiet minute(s).",
             )
 
-    async def punish_mass_mentions(message, max_mentions, total_mentions):
-        message_deleted = False
-        try:
-            await message.delete()
-            message_deleted = True
-        except discord.HTTPException:
-            pass
+    async def punish_mass_mentions(message, max_mentions, total_mentions, recent=None):
+        targets = recent or [message]
+        deleted = 0
+        for target in targets:
+            try:
+                await target.delete()
+                deleted += 1
+            except discord.HTTPException:
+                pass
         timeout_result = "timed out for 1h"
         try:
             await message.author.timeout(datetime.timedelta(hours=1), reason="antiraid: mass mentions")
@@ -2024,7 +2027,7 @@ async def setup():
             f"**User:** {message.author.mention} (`{message.author.id}`)\\n"
             f"**Channel:** {message.channel.mention}\\n"
             f"**Mentions:** {total_mentions} (limit {max_mentions})\\n"
-            f"**Action:** message {'deleted' if message_deleted else 'could not be deleted'}; {timeout_result}.",
+            f"**Action:** deleted {deleted}/{len(targets)} message(s); {timeout_result}.",
             colour=0xf39c12,
         )
 
@@ -2094,6 +2097,25 @@ async def setup():
         if max_mentions > 0 and total_mentions >= max_mentions:
             await punish_mass_mentions(message, max_mentions, total_mentions)
             return
+        if max_mentions > 0 and total_mentions:
+            mention_key = (guild.id, user.id)
+            mention_history = [
+                (ts, item, count) for ts, item, count in mention_log.get(mention_key, [])
+                if now_ts - ts <= 10 and item.id != message.id
+            ]
+            mention_history.append((now_ts, message, total_mentions))
+            mention_log[mention_key] = mention_history
+            burst_limit = max_mentions * 2
+            burst_total = sum(count for _, _, count in mention_history)
+            if burst_total >= burst_limit:
+                mention_log[mention_key] = []
+                await punish_mass_mentions(
+                    message,
+                    burst_limit,
+                    burst_total,
+                    [item for _, item, _ in mention_history],
+                )
+                return
 
         # Message flood
         s_limit = int(cfg.get("spam_msgs", 5))
@@ -2293,6 +2315,19 @@ async def setup():
             return " ".join(flatten_strings(item) for item in value)
         return value if isinstance(value, str) else ""
 
+    def normalize_spam_text(value):
+        value = unicodedata.normalize("NFKD", str(value or "")).casefold()
+        value = "".join(char for char in value
+                        if not unicodedata.combining(char) and unicodedata.category(char) != "Cf")
+        return re.sub(r"[\\W_]+", " ", value).strip()
+
+    def similar_spam_text(left, right):
+        left_words = set(left.split())
+        right_words = set(right.split())
+        union = left_words | right_words
+        return (len(left) >= 32 and len(right) >= 32 and min(len(left_words), len(right_words)) >= 5
+                and len(left_words & right_words) / len(union) >= 0.75)
+
     def link_host(value):
         host_text = normalize_link_text(value).strip()
         if "://" in host_text:
@@ -2453,14 +2488,18 @@ async def setup():
             cross_key = (guild.id, message.author.id)
             cross_bucket = [(ts, item, signature) for ts, item, signature in cross_post_windows.get(cross_key, [])
                             if now_ts - ts <= 30 and item.id != message.id]
-            signature = re.sub(r"\\s+", " ", text).strip().casefold()
+            signature = normalize_spam_text(text)
             cross_bucket.append((now_ts, message, signature))
             cross_post_windows[cross_key] = cross_bucket
             if len(signature) >= 16:
                 matching_posts = [(ts, item) for ts, item, body in cross_bucket
-                                  if body == signature and now_ts - ts <= 30]
+                                  if (body == signature or similar_spam_text(body, signature))
+                                  and now_ts - ts <= 30]
                 if len({item.channel.id for _, item in matching_posts}) >= 3:
-                    cross_post_windows[cross_key] = [entry for entry in cross_bucket if entry[2] != signature]
+                    matched_ids = {item.id for _, item in matching_posts}
+                    cross_post_windows[cross_key] = [
+                        entry for entry in cross_bucket if entry[1].id not in matched_ids
+                    ]
                     verdict = await ai_spam_check(text)
                     await punish(message, "AI spam" if verdict is True else "message spam", matching_posts)
                     return
@@ -2470,7 +2509,7 @@ async def setup():
                       if now_ts - ts <= 10 and m.id != message.id]
             bucket.append((now_ts, message))
             spam_windows[key] = bucket
-            recent_texts = [(m.content or "").strip().casefold() for ts, m in bucket if now_ts - ts <= 30]
+            recent_texts = [normalize_spam_text(m.content or "") for ts, m in bucket if now_ts - ts <= 30]
             repeated = any(recent_texts.count(s) >= 3 for s in set(recent_texts) if s)
             if len(bucket) >= 6 or repeated:
                 spam_windows[key] = []
