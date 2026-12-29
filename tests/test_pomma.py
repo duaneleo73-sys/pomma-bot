@@ -107,6 +107,68 @@ class TestRouting(unittest.TestCase):
             self.assertEqual(res[0], expected, f"{text!r} -> {res!r}, expected {expected!r}")
 
 
+class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
+    async def test_contextual_followup_uses_agent_instead_of_shortcut(self):
+        class Typing:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+        message = types.SimpleNamespace(
+            guild=types.SimpleNamespace(id=100),
+            channel=types.SimpleNamespace(id=200, typing=lambda: Typing()),
+        )
+        memory = {(100, 200): [{"role": "user", "content": "lock the announcements channel"}]}
+        with patch.object(bot, "history", memory), patch.object(
+            bot, "LLM_ON", True
+        ), patch.object(bot, "keyword_parse") as shortcut, patch.object(
+            bot, "agent", new=AsyncMock(return_value="Updated.")
+        ) as agent, patch.object(bot, "_note_request"):
+            result = await bot.process(message, "make it private")
+
+        self.assertEqual(result, "Updated.")
+        shortcut.assert_not_called()
+        agent.assert_awaited_once_with(message, "make it private")
+
+    async def test_agent_uses_only_current_channel_context(self):
+        memory = {
+            (100, 200): [{"role": "user", "content": "current channel detail"}],
+            (100, 201): [{"role": "user", "content": "unrelated channel detail"}],
+        }
+        message = types.SimpleNamespace(
+            guild=types.SimpleNamespace(id=100),
+            channel=types.SimpleNamespace(id=200),
+        )
+        with patch.object(bot, "history", memory), patch.object(
+            bot, "server_context", return_value="server context"
+        ), patch.object(bot, "PROMPT_HOOKS", []), patch.object(
+            bot, "skill_context", return_value=""
+        ), patch.object(bot, "llm_chat", new=AsyncMock(return_value="Here you go.")) as llm, patch.object(
+            bot, "remember"
+        ):
+            await bot.agent(message, "what should I do next?")
+
+        prompt = "\n".join(entry["content"] for entry in llm.await_args.args[0])
+        self.assertIn("current channel detail", prompt)
+        self.assertNotIn("unrelated channel detail", prompt)
+
+    def test_remember_persists_channel_identity(self):
+        memory = {}
+        with tempfile.TemporaryDirectory() as td, patch.object(
+            bot, "history", memory
+        ), patch.object(bot, "memlog", []), patch.object(
+            bot, "MEMORY_FILE", Path(td) / "memory.jsonl"
+        ):
+            bot.remember(100, "first", "answer", channel_id=200)
+            bot.remember(100, "second", "answer", channel_id=201)
+            entries = [json.loads(line) for line in bot.MEMORY_FILE.read_text().splitlines()]
+
+        self.assertEqual(set(memory), {(100, 200), (100, 201)})
+        self.assertEqual([entry["channel"] for entry in entries], [200, 201])
+
+
 class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         bot._ai_spam_cache.clear()
