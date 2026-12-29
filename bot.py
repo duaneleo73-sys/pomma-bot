@@ -644,7 +644,7 @@ def keyword_parse(t: str):
 # ================================================================ agent ====
 PLUGIN_DIR = Path(__file__).parent / "plugins"
 registry = {}   # system name -> [(event_key, func)]
-history = {}    # guild id -> recent chat messages given to the LLM as memory
+history = {}    # channel-specific recent conversation; guild-only keys are legacy memory
 memlog = []     # every command ever run (also saved to memory.jsonl)
 MEMORY_FILE = Path(__file__).parent / "memory.jsonl"
 state = {"plugins_loaded": False}
@@ -655,7 +655,7 @@ Everything is about their Discord server. Never explain generic software or give
 Use connected MCP tools when they provide relevant current documentation, web data, file access, or computation. Use only tool names and argument fields listed in the MCP context; call them with `await mcp_call(server, tool, args)`. Never invent a tool or schema. Relevant saved skill notes may guide your approach but do not run a playbook unless the owner asks.
 
 Decide:
-A) Question, chat, "what did you do" -> plain text, short. No code.
+A) Question, chat, correction, or informational context update -> plain text, short. No code unless it clearly asks for a server change.
 B) One-time action -> ONE python code block defining `async def run():`.
 C) Always-on behaviour (automod, welcome messages, auto-roles, logging) -> ONE code block defining `async def setup():` that registers handlers with `on("member_join", handler)` (discord.py event names without "on_"). It is saved and reloaded after restarts.
 Start the code with two comment lines: `# plan: ...` (short) and `# says: ...` (ONE plain-English sentence for the
@@ -686,6 +686,9 @@ Rules:
 - Never grant the configured protected ranks Kyo, Po, staff blacklist, or blacklist. For any role grant, use `await grant_role(member, role, reason="...")`; it refuses those protected ranks. Do not call `.add_roles()` or `.edit(roles=...)` directly.
 - If something can't be found, return a short message saying what was missing instead of guessing.
 - If the request is ambiguous and destructive, answer in plain text asking what they mean.
+- Use recent conversation from this channel to resolve references and carry forward constraints. A direct correction supersedes the earlier detail it corrects; do not repeat or undo completed actions unless asked.
+- If a server-changing request still lacks a clear target or referent, ask one concise question instead of guessing.
+- Treat statements of context or preference as information; do not change server state unless the owner asks.
 
 Example (one-time action):
 ```python
@@ -728,12 +731,15 @@ Reply with ONLY one code block for B or C, or plain text for A."""
 
 CHAT_PROMPT = """You are Pomma, the assistant of a Discord server owner. Everything is about their Discord server and this bot.
 Address the owner as “sir” naturally in every reply.
-Answer in 1 to 4 short sentences of plain text. No code. Use the earlier messages to know what you did before.
+Answer in 1 to 4 short sentences of plain text. No code. Use only this channel's recent messages as conversation context.
+Resolve short follow-ups and references from the latest relevant exchange, preserve the owner's constraints, and treat explicit corrections as replacing conflicting earlier details. If a server-changing request has no clear target or referent, ask one concise question instead of guessing.
+When the owner is only sharing a fact or preference, acknowledge it and use it in later turns in this channel; do not perform a server action unless asked.
 You can: lock/unlock, honeypot, antinuke, antiraid, antibot, automod, modlog, welcome, autorole, server backup, whitelist, ban all bots, MCP tool calls, create/ban/kick/timeout, roles, channels, permissions, bulk jobs, always-on systems, and you remember past commands.
 If answering needs an action or live server data you don't have, reply with exactly NEED_CODE.
 You do not know which AI model is answering you. Never claim to be a specific model."""
 
 QUESTION_RE = re.compile(r"(explain|what|why|how|who|when|where|did|does|is|are|tell me|describe|summari[sz]e|show me|list)\b", re.I)
+FOLLOWUP_RE = re.compile(r"\b(?:it|that|this|them|those|these|same|instead|actually|also|too|previous|last one)\b", re.I)
 
 SAFE_NAMES = set(dir(builtins)) | {
     "discord", "client", "guild", "channel", "msg", "author", "asyncio", "re", "aiohttp", "datetime",
@@ -1071,12 +1077,18 @@ def extract_code(text: str) -> str:
     return (m.group(1) if m else text).strip()
 
 
-def remember(guild_id, user, assistant, kind="chat", result=""):
+def conversation_key(guild_id, channel_id=None):
+    return (guild_id, channel_id) if channel_id is not None else guild_id
+
+
+def remember(guild_id, user, assistant, kind="chat", result="", channel_id=None):
     """Add to the LLM's memory and append to the permanent command log."""
     entry = {"ts": int(time.time()), "guild": guild_id, "user": user[:1500],
              "assistant": assistant[:3000], "kind": kind, "result": (result or assistant)[:300]}
+    if channel_id is not None:
+        entry["channel"] = channel_id
     memlog.append(entry)
-    h = history.setdefault(guild_id, [])
+    h = history.setdefault(conversation_key(guild_id, channel_id), [])
     h += [{"role": "user", "content": entry["user"]},
           {"role": "assistant", "content": entry["assistant"]}]
     del h[:-12]
@@ -1096,7 +1108,7 @@ def load_memory():
         except ValueError:
             continue
         memlog.append(e)
-        h = history.setdefault(e["guild"], [])
+        h = history.setdefault(conversation_key(e["guild"], e.get("channel")), [])
         h += [{"role": "user", "content": e["user"]},
               {"role": "assistant", "content": e["assistant"]}]
         del h[:-12]
@@ -3406,7 +3418,8 @@ async def warmup():
 
 async def agent(msg: discord.Message, request: str) -> str:
     ctx = server_context(msg.guild)
-    mem = [{"role": m["role"], "content": m["content"][:900]} for m in history.get(msg.guild.id, [])[-6:]]
+    memory_key = conversation_key(msg.guild.id, msg.channel.id)
+    mem = [{"role": m["role"], "content": m["content"][:900]} for m in history.get(memory_key, [])[-6:]]
     user_turn = {"role": "user", "content": f"{ctx}\n\nOwner: {request}"}
     extra_prompt = "".join(_f(request) for _f in PROMPT_HOOKS)
     trained_notes = skill_context(request)
@@ -3416,7 +3429,7 @@ async def agent(msg: discord.Message, request: str) -> str:
     if request.rstrip().endswith("?") or QUESTION_RE.match(request.strip()):
         reply = await llm_chat([{"role": "system", "content": chat_system}] + mem + [user_turn], max_tokens=400)
         if "NEED_CODE" not in reply and not has_code(reply):
-            remember(msg.guild.id, request, reply, "answer")
+            remember(msg.guild.id, request, reply, "answer", channel_id=msg.channel.id)
             return reply.strip()
 
     system = SYSTEM_PROMPT + extra_prompt + ("\n\n" + trained_notes if trained_notes else "")
@@ -3433,7 +3446,7 @@ async def agent(msg: discord.Message, request: str) -> str:
                      "Reply with ONLY one code block defining async def run() or async def setup() using discord.py."},
                 ]
                 continue
-            remember(msg.guild.id, request, reply, "answer")
+            remember(msg.guild.id, request, reply, "answer", channel_id=msg.channel.id)
             return reply.strip()
 
         code = extract_code(reply)
@@ -3448,7 +3461,8 @@ async def agent(msg: discord.Message, request: str) -> str:
                     break
         if problem:
             if last:
-                remember(msg.guild.id, request, f"{reply}\n[Rejected: {problem}]", "failed", "Failed")
+                remember(msg.guild.id, request, f"{reply}\n[Rejected: {problem}]", "failed", "Failed",
+                         channel_id=msg.channel.id)
                 return (f"The model kept writing broken code ({problem}). Try rewording it, "
                         "or use a stronger model (LLM_CODE_MODEL).")
             messages += [
@@ -3460,19 +3474,22 @@ async def agent(msg: discord.Message, request: str) -> str:
         needs_ok = ((CONFIRM_MODE == "always" and MUTATING.search(code))
                     or (CONFIRM_MODE == "risky" and is_dangerous(code)))
         if needs_ok and not await ask_permission(msg, await describe_risk(code, request), code):
-            remember(msg.guild.id, request, f"{reply}\n[Owner cancelled this]", "cancelled", "Cancelled")
+            remember(msg.guild.id, request, f"{reply}\n[Owner cancelled this]", "cancelled", "Cancelled",
+                     channel_id=msg.channel.id)
             return "Cancelled."
         try:
             if re.search(r"async def setup\s*\(", code) and not re.search(r"async def run\s*\(", code):
                 result = await install_system(code, request)
             else:
                 result = await run_code(code, msg)
-            remember(msg.guild.id, request, f"{reply}\n[Result: {result}]", "code", result)
+            remember(msg.guild.id, request, f"{reply}\n[Result: {result}]", "code", result,
+                     channel_id=msg.channel.id)
             return result
         except Exception:
             err = traceback.format_exc(limit=3)[-900:]
             if last:
-                remember(msg.guild.id, request, f"{reply}\n[Failed: {err[-300:]}]", "failed", "Failed")
+                remember(msg.guild.id, request, f"{reply}\n[Failed: {err[-300:]}]", "failed", "Failed",
+                         channel_id=msg.channel.id)
                 return f"Failed after {attempt + 1} tries:\n```\n{err}\n```"
             messages += [
                 {"role": "assistant", "content": reply},
@@ -3561,7 +3578,16 @@ async def process(msg, request, force_llm=False):
     try:
         try:
             async with msg.channel.typing():
-                parsed = (keyword_parse(request) if (len(request.split()) <= 16 or request.lower().startswith("mcp ") or re.search(r"\bthreads?\b", request, re.I) or any(_f(request) for _f in FORCE_SHORTCUT) or not LLM_ON) and not (force_llm and LLM_ON)
+                shortcut_eligible = (len(request.split()) <= 16 or request.lower().startswith("mcp ")
+                                     or re.search(r"\bthreads?\b", request, re.I)
+                                     or any(_f(request) for _f in FORCE_SHORTCUT) or not LLM_ON)
+                contextual_followup = bool(
+                    LLM_ON
+                    and history.get(conversation_key(msg.guild.id, msg.channel.id))
+                    and FOLLOWUP_RE.search(request)
+                )
+                parsed = (keyword_parse(request)
+                          if shortcut_eligible and not (force_llm and LLM_ON) and not contextual_followup
                           else None)
                 if parsed:
                     action, args = parsed
@@ -3573,7 +3599,8 @@ async def process(msg, request, force_llm=False):
                     else:
                         reply = await ACTIONS[action](msg, **args)
                         if action not in ("history", "clear_history", "systems", "ping"):
-                            remember(msg.guild.id, request, f"[Ran shortcut {action}] {reply}", "shortcut", reply)
+                            remember(msg.guild.id, request, f"[Ran shortcut {action}] {reply}", "shortcut", reply,
+                                     channel_id=msg.channel.id)
                 elif LLM_ON:
                     _note_request(msg.guild.id, request)
                     reply = await agent(msg, request)
@@ -4085,17 +4112,18 @@ async def s_remove_system(i: discord.Interaction, name: str):
 
 @slash("context", "Show how much the bot currently remembers")
 async def s_context(i: discord.Interaction):
-    msgs = history.get(i.guild.id, [])
+    msgs = history.get(conversation_key(i.guild.id, i.channel_id), [])
     chars = sum(len(m["content"]) for m in msgs)
     logged = sum(e["guild"] == i.guild.id for e in memlog)
-    await _say(i, f"Remembering {len(msgs) // 2} recent exchanges (about {chars // 4} tokens). "
+    await _say(i, f"Remembering {len(msgs) // 2} recent exchanges in this channel (about {chars // 4} tokens). "
                   f"{logged} commands logged in total. Approval mode: {CONFIRM_MODE}. "
                   f"AI models configured: {len(PROVIDERS)}.")
 
 
 @slash("compress", "Shrink the bot's memory into a short summary")
 async def s_compress(i: discord.Interaction):
-    msgs = history.get(i.guild.id, [])
+    memory_key = conversation_key(i.guild.id, i.channel_id)
+    msgs = history.get(memory_key, [])
     if not msgs:
         return await _say(i, "Nothing to compress.")
     if not LLM_ON:
@@ -4106,7 +4134,7 @@ async def s_compress(i: discord.Interaction):
          "bot in under 120 words. Keep what was done, what systems are installed, and open issues. Plain text."},
         {"role": "user", "content": "\n".join(f"{m['role']}: {m['content'][:600]}" for m in msgs)},
     ], max_tokens=300)
-    history[i.guild.id] = [{"role": "user", "content": "(summary of the earlier conversation)"},
+    history[memory_key] = [{"role": "user", "content": "(summary of the earlier conversation)"},
                            {"role": "assistant", "content": summary.strip()}]
     await ctx.reply(f"Memory compressed from {len(msgs) // 2} exchanges to a summary:\n{summary.strip()}")
 
@@ -4150,7 +4178,8 @@ async def s_btw(i: discord.Interaction, question: str):
     if not LLM_ON:
         return await _say(i, "Needs an AI model configured.")
     ctx = await _begin(i)
-    mem = [{"role": m["role"], "content": m["content"][:900]} for m in history.get(i.guild.id, [])[-6:]]
+    memory_key = conversation_key(i.guild.id, i.channel_id)
+    mem = [{"role": m["role"], "content": m["content"][:900]} for m in history.get(memory_key, [])[-6:]]
     reply = await llm_chat([{"role": "system", "content": CHAT_PROMPT}] + mem
                            + [{"role": "user", "content": f"{server_context(i.guild)}\n\nOwner: {question}"}],
                            max_tokens=400)
