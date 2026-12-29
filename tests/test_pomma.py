@@ -73,6 +73,11 @@ class TestCompileAndPlugins(unittest.TestCase):
 
 
 class TestRouting(unittest.TestCase):
+    def test_voicemod_slash_subcommands(self):
+        command = bot.client.tree.get_command("voicemod")
+        self.assertIsNotNone(command)
+        self.assertEqual({subcommand.name for subcommand in command.commands}, {"on", "off", "status"})
+
     def test_all_routes(self):
         cases = [
             ("promote @alice", "promote"),
