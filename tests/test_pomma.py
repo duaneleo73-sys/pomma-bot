@@ -76,6 +76,10 @@ class TestCompileAndPlugins(unittest.TestCase):
         self.assertEqual(code_providers[0]["model"], "z-ai/glm-5.3:free")
         self.assertEqual(code_providers[1]["model"], "openai/gpt-oss-120b")
 
+    def test_checked_in_settings_do_not_override_provider_models(self):
+        settings = json.loads((ROOT / "settings.json").read_text())
+        self.assertEqual(settings.get("models", {}), {})
+
     def test_all_modules_compile(self):
         mods = [
             "bot.py", "extras.py", "modcases.py", "tickets.py",
