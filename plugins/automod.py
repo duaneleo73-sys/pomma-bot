@@ -102,6 +102,10 @@ async def setup():
         action = f"deleted {deleted} message(s)"
         if timed_out:
             action += f" and timed out {timeout_minutes}m"
+        record_moderation_case(
+            guild, user, "automod",
+            f"{reason}; {action}; strike {len(arr)}",
+        )
         await sec_log(
             guild,
             "Automod Action",

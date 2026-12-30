@@ -413,6 +413,7 @@ class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
 class TestAutomod(unittest.IsolatedAsyncioTestCase):
     async def test_detects_near_duplicate_cross_channel_spam_with_hidden_unicode(self):
         registered = {}
+        cases = []
         namespace = {
             "discord": bot.discord,
             "asyncio": asyncio,
@@ -427,6 +428,7 @@ class TestAutomod(unittest.IsolatedAsyncioTestCase):
             "save_state": lambda _name, _data: None,
             "sec_log": AsyncMock(),
             "ai_spam_check": AsyncMock(return_value=None),
+            "record_moderation_case": lambda *args: cases.append(args),
         }
         source = (ROOT / "plugins" / "automod.py").read_text()
         exec(compile(source, "plugins/automod.py", "exec"), namespace)
@@ -466,9 +468,31 @@ class TestAutomod(unittest.IsolatedAsyncioTestCase):
         for message in messages:
             message.delete.assert_awaited_once()
         user.timeout.assert_awaited_once()
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0][2], "automod")
+        self.assertIn("message spam", cases[0][3])
+        self.assertIn("timed out", cases[0][3])
 
 
 class TestModCases(unittest.TestCase):
+    def test_automod_action_is_saved_as_an_inactive_case(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig = modcases.CASES_FILE
+            modcases.CASES_FILE = Path(td) / "modcases.json"
+            try:
+                guild = types.SimpleNamespace(id=20)
+                member = types.SimpleNamespace(id=300, __str__=lambda self: "alice")
+                case = bot.record_moderation_case(
+                    guild, member, "automod", "scam link; deleted 1 message; strike 1"
+                )
+
+                saved = modcases.get_case(guild.id, case["id"])
+                self.assertEqual(saved["action"], "automod")
+                self.assertFalse(saved["active"])
+                self.assertIn("deleted 1 message", saved["reason"])
+            finally:
+                modcases.CASES_FILE = orig
+
     def test_case_lifecycle(self):
         with tempfile.TemporaryDirectory() as td:
             orig = modcases.CASES_FILE
