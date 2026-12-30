@@ -91,16 +91,18 @@ Reply "code" to the question to see the code first. "always" asks before any cha
 - Optional `LLM_CODE_MODEL` in .env uses a stronger model just for writing code.
 
 ## Several AI providers
-`.env` can hold `LLM_*`, `LLM2_*`, `LLM3_*`. The bot tries them in order and skips any that are busy, overloaded
+`.env` can hold `LLM_*` through `LLM6_*`. The bot tries eligible providers in order and skips any that are busy, overloaded
 or rate-limited (for a while), so one provider having a bad moment doesn't stall the bot. `LLM_RACE=1` asks all of
 them at once and uses the first answer. Risky-action explanations now come from the same reply that writes the
 code, so they cost no extra wait.
 
 ## Choosing smarter models
-Put the smartest free model first (LLM_*), then more models as backups (LLM2_* ... LLM6_*). Each model has its
-own quota, so a busy or rate-limited one is skipped and the next takes over. `LLMn_ROLE=chat|code|both` lets you
-send questions and code-writing to different providers. If a model name stops working, it was probably retired:
-check the provider's docs for the current one.
+The example config keeps Gemini for chat and uses OpenRouter's `z-ai/glm-5.3:free` as the first code provider,
+with Groq GPT-OSS 120B as a code fallback. `LLMn_ROLE=chat|code|both` keeps code-only models out of chat and
+automod link checks. Free endpoints can be rate-limited or unavailable; Pomma tries the next eligible provider.
+OpenRouter receives the prompts sent to its model, so only configure it if you are comfortable sending those
+requests to that service. Put provider keys in the host's private `.env` or environment settings, never in chat
+or a committed file. If a model name stops working, check the provider's current catalog.
 
 ## Slash commands
 Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /retry, /history, /systems,
