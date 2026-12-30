@@ -49,7 +49,7 @@ class FakeGuild:
 
 
 class TestCompileAndPlugins(unittest.TestCase):
-    def test_example_config_uses_glm_as_first_code_provider(self):
+    def test_example_config_supports_all_six_configured_models(self):
         values = {}
         for line in (ROOT / ".env.example").read_text().splitlines():
             if line and not line.startswith("#") and "=" in line:
@@ -60,7 +60,19 @@ class TestCompileAndPlugins(unittest.TestCase):
 
         chat_providers = [p for p in providers if p["role"] in ("chat", "both")]
         code_providers = [p for p in providers if p["role"] in ("code", "both")]
-        self.assertEqual(chat_providers[0]["model"], "gemini-3.8-flash")
+        self.assertEqual(
+            [p["model"] for p in providers],
+            [
+                "gemini-helium",
+                "gemini-4-hydrogen",
+                "openai/gpt-oss-20b",
+                "llama-3.1-8b-instant",
+                "z-ai/glm-5.3:free",
+                "openai/gpt-oss-120b",
+            ],
+        )
+        self.assertEqual(chat_providers[0]["model"], "gemini-helium")
+        self.assertEqual(chat_providers[1]["model"], "gemini-4-hydrogen")
         self.assertEqual(code_providers[0]["model"], "z-ai/glm-5.3:free")
         self.assertEqual(code_providers[1]["model"], "openai/gpt-oss-120b")
 

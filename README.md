@@ -97,8 +97,9 @@ them at once and uses the first answer. Risky-action explanations now come from 
 code, so they cost no extra wait.
 
 ## Choosing smarter models
-The example config keeps Gemini for chat and uses OpenRouter's `z-ai/glm-5.3:free` as the first code provider,
-with Groq GPT-OSS 120B as a code fallback. `LLMn_ROLE=chat|code|both` keeps code-only models out of chat and
+The example config uses Gemini Helium and Hydrogen for chat, with Groq chat backups. It uses OpenRouter's
+`z-ai/glm-5.3:free` as the first code provider and Groq GPT-OSS 120B as a code fallback.
+`LLMn_ROLE=chat|code|both` keeps code-only models out of chat and
 automod link checks. Free endpoints can be rate-limited or unavailable; Pomma tries the next eligible provider.
 OpenRouter receives the prompts sent to its model, so only configure it if you are comfortable sending those
 requests to that service. Put provider keys in the host's private `.env` or environment settings, never in chat
