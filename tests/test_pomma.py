@@ -108,6 +108,9 @@ class TestRouting(unittest.TestCase):
         self.assertIsNotNone(bot.client.tree.get_command("say"))
         self.assertIsNotNone(bot.client.tree.get_command("dm"))
 
+    def test_erase_slash_command_is_registered(self):
+        self.assertIsNotNone(bot.client.tree.get_command("erase"))
+
     def test_voicemod_slash_subcommands(self):
         command = bot.client.tree.get_command("voicemod")
         self.assertIsNotNone(command)
@@ -241,6 +244,22 @@ class TestMessageChanges(unittest.IsolatedAsyncioTestCase):
 
 
 class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
+    async def test_clear_history_erases_persistent_and_in_memory_history(self):
+        memory_log = [{"guild": 1, "user": "remember me"}]
+        conversations = {(1, 2): [{"role": "user", "content": "remember me"}]}
+        with tempfile.TemporaryDirectory() as td, patch.object(
+            bot, "memlog", memory_log
+        ), patch.object(bot, "history", conversations), patch.object(
+            bot, "MEMORY_FILE", Path(td) / "memory.jsonl"
+        ) as memory_file:
+            memory_file.write_text('{"user": "remember me"}\n')
+            result = await bot.act_clear_history(types.SimpleNamespace())
+
+            self.assertEqual(result, "Memory cleared.")
+            self.assertEqual(memory_log, [])
+            self.assertEqual(conversations, {})
+            self.assertEqual(memory_file.read_text(), "")
+
     async def test_contextual_followup_uses_agent_instead_of_shortcut(self):
         class Typing:
             async def __aenter__(self):

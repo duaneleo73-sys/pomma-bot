@@ -58,7 +58,7 @@ Keep CONFIRM_CODE=1 unless you trust your model. A wrong guess can delete channe
 ## Memory of commands
 Every command (shortcuts, code, answers, cancels, failures) is saved to `memory.jsonl` and survives restarts.
 - `listen history` (or `listen what have you done`) shows the last 10 commands.
-- `listen clear history` wipes it.
+- `listen clear history`, `/reset`, and `/erase` wipe the saved command log and conversation memory for all servers.
 - The AI also sees the recent ones, so "undo that" or "what did you just do" works.
 
 ## Honeypot
@@ -106,7 +106,7 @@ requests to that service. Put provider keys in the host's private `.env` or envi
 or a committed file. If a model name stops working, check the provider's current catalog.
 
 ## Slash commands
-Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /retry, /history, /systems,
+Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /erase, /retry, /history, /systems,
 /remove_system, /context, /compress, /debug, /agents, /bg, /btw, /restart, /commands.
 `/say text` posts a message in the current channel; `/dm member text` sends a DM to one selected member.
 Both are owner-only, allow one message of up to 2,000 characters, and suppress mention notifications.
