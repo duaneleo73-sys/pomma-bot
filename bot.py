@@ -778,7 +778,7 @@ SAFE_NAMES = set(dir(builtins)) | {
     "load_security", "is_trusted", "sec_log", "scope_enabled", "lock_channel", "lockable_channels", "time", "unicodedata",
     "load_state", "save_state", "mcp_call", "mcp_tools", "check_discord_server",
     "quarantine_member", "unquarantine_member", "ensure_quarantine_role", "grant_role",
-    "is_protected_rank", "ai_spam_check"}
+    "is_protected_rank", "ai_spam_check", "record_moderation_case"}
 
 
 def check_code(code: str):
@@ -1148,6 +1148,22 @@ def load_memory():
 load_memory()
 
 
+def record_moderation_case(guild, member, action, reason):
+    import modcases
+
+    actor = client.user
+    return modcases.add_case(
+        guild.id,
+        action,
+        member.id,
+        str(member),
+        actor.id if actor else 0,
+        str(actor) if actor else "Pomma",
+        reason,
+        active=False,
+    )
+
+
 def make_ns(msg=None, plugin=None):
     def on(event, func):
         key = event if event.startswith("on_") else "on_" + event
@@ -1165,6 +1181,7 @@ def make_ns(msg=None, plugin=None):
           "load_state": load_state, "save_state": save_state,
           "mcp_call": mcp_call, "mcp_tools": mcp_tools,
           "ai_spam_check": ai_spam_check,
+          "record_moderation_case": record_moderation_case,
           "check_discord_server": check_discord_server,
           "quarantine_member": quarantine_member, "unquarantine_member": unquarantine_member,
           "ensure_quarantine_role": ensure_quarantine_role,
@@ -2426,6 +2443,10 @@ async def setup():
         action = f"deleted {deleted} message(s)"
         if timed_out:
             action += f" and timed out {timeout_minutes}m"
+        record_moderation_case(
+            guild, user, "automod",
+            f"{reason}; {action}; strike {len(arr)}",
+        )
         await sec_log(
             guild,
             "Automod Action",
