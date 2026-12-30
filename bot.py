@@ -4059,6 +4059,55 @@ async def s_ask(i: discord.Interaction, request: str):
     await ctx.reply(await process(ctx, request))
 
 
+def _outgoing_message_text(text: str):
+    message = text.strip()
+    if not message:
+        return None, "The message can't be empty."
+    if len(message) > 2000:
+        return None, "Discord messages can be at most 2,000 characters."
+    return message, None
+
+
+@slash("say", "Post a message in the current channel", text="Text to post (up to 2,000 characters)")
+async def s_say(i: discord.Interaction, text: str):
+    await i.response.defer(ephemeral=True, thinking=True)
+    message, error = _outgoing_message_text(text)
+    if error:
+        return await i.followup.send(error, ephemeral=True)
+    channel = i.channel
+    send = getattr(channel, "send", None)
+    if not callable(send):
+        return await i.followup.send("I can't post a message in this channel.", ephemeral=True)
+    try:
+        await send(message, allowed_mentions=discord.AllowedMentions.none())
+    except discord.Forbidden:
+        return await i.followup.send("I don't have permission to send messages in this channel.", ephemeral=True)
+    except discord.HTTPException as error:
+        return await i.followup.send(f"Discord couldn't send the message (HTTP {error.status}).", ephemeral=True)
+    await i.followup.send("Posted your message in this channel.", ephemeral=True)
+
+
+@slash("dm", "DM one selected server member", member="Member to message", text="Text to send (up to 2,000 characters)")
+async def s_dm(i: discord.Interaction, member: discord.Member, text: str):
+    await i.response.defer(ephemeral=True, thinking=True)
+    message, error = _outgoing_message_text(text)
+    if error:
+        return await i.followup.send(error, ephemeral=True)
+    try:
+        await member.send(message, allowed_mentions=discord.AllowedMentions.none())
+    except discord.Forbidden:
+        return await i.followup.send(
+            f"I couldn't DM {member.display_name}; their DMs may be closed or Pomma may be blocked.",
+            ephemeral=True,
+        )
+    except discord.HTTPException as error:
+        return await i.followup.send(
+            f"Discord couldn't deliver the DM (HTTP {error.status}).",
+            ephemeral=True,
+        )
+    await i.followup.send(f"Sent a DM to {member.display_name}.", ephemeral=True)
+
+
 @slash("demote", "Move a member down one step in the configured rank order",
        member="Member to demote")
 async def s_demote(i: discord.Interaction, member: discord.Member):
@@ -4497,7 +4546,7 @@ async def s_sessions(i: discord.Interaction):
 
 @slash("help", "Show available bot commands")
 async def s_help(i: discord.Interaction):
-    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
+    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
 
 
 @slash("badword", "Manage this server's automod blocked words",
@@ -4789,6 +4838,7 @@ async def s_mcp(i: discord.Interaction, action: Literal["list", "reload", "tools
 async def s_commands(i: discord.Interaction):
     await _say(i,
         "**Talk to it:** `/listen` turns on replies to your messages until `/dontlisten`; type `listen <request>` or use `/ask` for one request. `/demote @member` moves someone down one safe rank.\n"
+        "**Messages:** `/say text` posts in the current channel; `/dm member text` privately messages one selected member.\n"
         "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
         "**Setup:** `/setup` per-server moderation scopes, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
         "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"

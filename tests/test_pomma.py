@@ -104,6 +104,10 @@ class TestCompileAndPlugins(unittest.TestCase):
 
 
 class TestRouting(unittest.TestCase):
+    def test_say_and_dm_slash_commands_are_registered(self):
+        self.assertIsNotNone(bot.client.tree.get_command("say"))
+        self.assertIsNotNone(bot.client.tree.get_command("dm"))
+
     def test_voicemod_slash_subcommands(self):
         command = bot.client.tree.get_command("voicemod")
         self.assertIsNotNone(command)
@@ -144,6 +148,51 @@ class TestRouting(unittest.TestCase):
             res = bot.keyword_parse(text)
             self.assertIsNotNone(res, f"No route for {text!r}")
             self.assertEqual(res[0], expected, f"{text!r} -> {res!r}, expected {expected!r}")
+
+
+class TestSayCommands(unittest.IsolatedAsyncioTestCase):
+    def interaction(self, channel=None):
+        return types.SimpleNamespace(
+            channel=channel,
+            response=types.SimpleNamespace(defer=AsyncMock()),
+            followup=types.SimpleNamespace(send=AsyncMock()),
+        )
+
+    async def test_say_posts_text_without_triggering_mentions(self):
+        channel = types.SimpleNamespace(send=AsyncMock())
+        interaction = self.interaction(channel)
+
+        await bot.client.tree.get_command("say").callback(interaction, "Hello @everyone")
+
+        channel.send.assert_awaited_once()
+        self.assertEqual(channel.send.await_args.args[0], "Hello @everyone")
+        allowed_mentions = channel.send.await_args.kwargs["allowed_mentions"]
+        self.assertFalse(allowed_mentions.everyone)
+        self.assertFalse(allowed_mentions.users)
+        interaction.followup.send.assert_awaited_once_with("Posted your message in this channel.", ephemeral=True)
+
+    async def test_dm_targets_one_member(self):
+        member = types.SimpleNamespace(display_name="Member", send=AsyncMock())
+        interaction = self.interaction()
+
+        await bot.client.tree.get_command("dm").callback(interaction, member, "Hello")
+
+        member.send.assert_awaited_once()
+        self.assertEqual(member.send.await_args.args[0], "Hello")
+        interaction.followup.send.assert_awaited_once_with("Sent a DM to Member.", ephemeral=True)
+
+    async def test_say_rejects_empty_or_oversized_messages(self):
+        channel = types.SimpleNamespace(send=AsyncMock())
+        command = bot.client.tree.get_command("say")
+
+        for text, expected in (
+            ("   ", "The message can't be empty."),
+            ("x" * 2001, "Discord messages can be at most 2,000 characters."),
+        ):
+            interaction = self.interaction(channel)
+            await command.callback(interaction, text)
+            channel.send.assert_not_awaited()
+            interaction.followup.send.assert_awaited_once_with(expected, ephemeral=True)
 
 
 class TestMessageChanges(unittest.IsolatedAsyncioTestCase):
