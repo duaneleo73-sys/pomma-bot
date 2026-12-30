@@ -49,6 +49,21 @@ class FakeGuild:
 
 
 class TestCompileAndPlugins(unittest.TestCase):
+    def test_example_config_uses_glm_as_first_code_provider(self):
+        values = {}
+        for line in (ROOT / ".env.example").read_text().splitlines():
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                values[key] = value
+        with patch.dict(os.environ, values, clear=True):
+            providers = bot._load_providers()
+
+        chat_providers = [p for p in providers if p["role"] in ("chat", "both")]
+        code_providers = [p for p in providers if p["role"] in ("code", "both")]
+        self.assertEqual(chat_providers[0]["model"], "gemini-3.8-flash")
+        self.assertEqual(code_providers[0]["model"], "z-ai/glm-5.3:free")
+        self.assertEqual(code_providers[1]["model"], "openai/gpt-oss-120b")
+
     def test_all_modules_compile(self):
         mods = [
             "bot.py", "extras.py", "modcases.py", "tickets.py",
