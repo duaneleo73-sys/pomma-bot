@@ -108,6 +108,8 @@ or a committed file. If a model name stops working, check the provider's current
 ## Slash commands
 Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /retry, /history, /systems,
 /remove_system, /context, /compress, /debug, /agents, /bg, /btw, /restart, /commands.
+`/say text` posts a message in the current channel; `/dm member text` sends a DM to one selected member.
+Both are owner-only, allow one message of up to 2,000 characters, and suppress mention notifications.
 Most slash commands only work for the users in OWNER_IDS. `/appeal` is available to members with an active timeout so they can request a review. When you invite the bot, tick BOTH the `bot` and
 `applications.commands` scopes (OAuth2 > URL Generator), or the slash commands won't show up.
 /approvals and /model changes are saved in settings.json and survive restarts.
