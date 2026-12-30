@@ -4288,6 +4288,12 @@ async def s_reset(i: discord.Interaction):
     await ctx.reply(await act_clear_history(ctx))
 
 
+@slash("erase", "Erase the bot's saved command and chat memory")
+async def s_erase(i: discord.Interaction):
+    ctx = await _begin(i)
+    await ctx.reply(await act_clear_history(ctx))
+
+
 @slash("retry", "Run your last request again")
 async def s_retry(i: discord.Interaction):
     req = last_request.get(i.guild.id)
@@ -4846,7 +4852,7 @@ async def s_commands(i: discord.Interaction):
         "**MCP:** `/mcp` (list, reload, tools, add, remove), `listen mcp add <name> <command or url>`, `listen mcp call <server>.<tool> {json}`\n"
         "**Risky actions:** `/approve` `/deny` `/approvals` (when it asks first)\n"
         "**Work:** `/bg` run in background, `/agents` what's running, `/retry` repeat last, `/btw` side question\n"
-        "**Memory:** `/history` `/context` `/compress` `/reset`\n"
+        "**Memory:** `/history` `/context` `/compress` `/reset` `/erase`\n"
         "**Skills:** `listen save that as <name>`, `listen run <name>`, `/skills` `/skill` `/skill_save` `/skill_add` `/skill_remove`\n"
         "**Systems:** `/systems` `/remove_system` (honeypot, antinuke, antibot, antiraid, automod, modlog...)\n"
         "**AI:** `/model` switch the AI model (pick a provider, set any model id)\n"
