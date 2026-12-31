@@ -108,6 +108,9 @@ class TestRouting(unittest.TestCase):
         self.assertIsNotNone(bot.client.tree.get_command("say"))
         self.assertIsNotNone(bot.client.tree.get_command("dm"))
 
+    def test_health_slash_command_is_registered(self):
+        self.assertIsNotNone(bot.client.tree.get_command("health"))
+
     def test_erase_slash_command_is_registered(self):
         self.assertIsNotNone(bot.client.tree.get_command("erase"))
 
@@ -232,6 +235,35 @@ class TestAskImages(unittest.IsolatedAsyncioTestCase):
             await bot.on_message(message)
 
         process.assert_awaited_once_with(message, "Describe the attached image(s).")
+
+
+class TestHealthReport(unittest.TestCase):
+    def test_reports_enabled_scopes_missing_permissions_and_ai_status(self):
+        scopes = {key: False for key in bot.DEFAULT_GUILD_SCOPES}
+        scopes["anti_spam"] = True
+        guild = types.SimpleNamespace(
+            id=100,
+            name="Test Guild",
+            me=types.SimpleNamespace(
+                guild_permissions=types.SimpleNamespace(
+                    administrator=False, manage_messages=False, moderate_members=False
+                )
+            ),
+        )
+        security = {"guild_scopes": {"100": scopes}}
+        with patch.object(bot, "load_security", return_value=security), patch.object(
+            bot, "PROVIDERS", []
+        ), patch.object(bot, "registry", {}), patch.object(
+            bot, "save_security"
+        ) as save_security, patch.object(bot.os, "access", return_value=True):
+            report = bot.health_report(guild)
+
+        self.assertIn("Protections: 1/10 scopes on", report)
+        self.assertIn("Core guards: antinuke=not loaded", report)
+        self.assertIn("Missing: Manage Messages, Moderate Members", report)
+        self.assertIn("No AI providers configured.", report)
+        self.assertIn("state=writable, memory=writable", report)
+        save_security.assert_not_called()
 
 
 class TestMessageChanges(unittest.IsolatedAsyncioTestCase):

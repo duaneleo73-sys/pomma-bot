@@ -4496,6 +4496,94 @@ SETUP_LABELS = (
 )
 
 
+HEALTH_PERMISSION_LABELS = {
+    "ban_members": "Ban Members",
+    "kick_members": "Kick Members",
+    "manage_channels": "Manage Channels",
+    "manage_messages": "Manage Messages",
+    "manage_roles": "Manage Roles",
+    "manage_webhooks": "Manage Webhooks",
+    "moderate_members": "Moderate Members",
+    "view_audit_log": "View Audit Log",
+}
+
+
+def health_report(guild):
+    cfg = load_security()
+    saved_scopes = cfg.get("guild_scopes", {}).get(str(guild.id), {})
+    scopes = {**DEFAULT_GUILD_SCOPES, **saved_scopes}
+    labels = {key: label for key, label, _ in SETUP_LABELS}
+    enabled = [labels[key] for key, active_scope in scopes.items() if active_scope and key in labels]
+    disabled = [labels[key] for key, active_scope in scopes.items() if not active_scope and key in labels]
+
+    required = set()
+    if any(scopes.get(key) for key in ("link_block", "gif_block", "anti_bad_word", "anti_pomma_ping")):
+        required.add("manage_messages")
+    if scopes.get("anti_spam"):
+        required.update(("manage_messages", "moderate_members"))
+    if scopes.get("timeout_appeals"):
+        required.add("moderate_members")
+    if scopes.get("stay_gone_members"):
+        required.add("ban_members")
+    if scopes.get("anti_nuke"):
+        required.update(("view_audit_log", "manage_roles", "ban_members"))
+    if scopes.get("anti_raid"):
+        required.update(("manage_messages", "moderate_members", "manage_webhooks"))
+        raid_cfg = cfg.get("antiraid", {})
+        if raid_cfg.get("auto_lock", True):
+            required.add("manage_channels")
+        required.add("kick_members" if raid_cfg.get("punishment") == "kick" else "ban_members")
+
+    permissions = getattr(getattr(guild, "me", None), "guild_permissions", None)
+    if permissions is None:
+        permission_status = "Could not inspect Pomma's guild permissions."
+    elif getattr(permissions, "administrator", False):
+        permission_status = "Administrator permission grants all required guild permissions."
+    else:
+        missing = [HEALTH_PERMISSION_LABELS[name] for name in sorted(required)
+                   if not getattr(permissions, name, False)]
+        permission_status = ("Missing: " + ", ".join(missing)) if missing else "All checked guild permissions are present."
+
+    now = time.time()
+    if PROVIDERS:
+        provider_status = "; ".join(
+            f"{provider['name']} {provider['model']} ({provider['role']}, "
+            f"cooldown {int(cool[provider['name']] - now)}s)"
+            if cool.get(provider["name"], 0) > now else
+            f"{provider['name']} {provider['model']} ({provider['role']}, eligible)"
+            for provider in PROVIDERS
+        )
+    else:
+        provider_status = "No AI providers configured."
+
+    core_guards = ", ".join(
+        f"{name}={'armed' if name in registry else 'not loaded'}"
+        for name in ("antinuke", "antibot", "antiraid", "automod")
+    )
+    latency = getattr(client, "latency", float("nan"))
+    latency_text = f"{round(latency * 1000)} ms" if latency == latency and latency >= 0 else "unknown"
+    uptime = max(0, int(now - START_TIME))
+    storage = []
+    for label, path in (("state", STATE_DIR), ("memory", MEMORY_FILE.parent)):
+        access_path = path if path.exists() else path.parent
+        storage.append(f"{label}={'writable' if os.access(access_path, os.W_OK) else 'not writable'}")
+
+    return "\n".join([
+        f"**Pomma health — {discord.utils.escape_markdown(guild.name)}**",
+        f"Runtime: {uptime // 3600}h {uptime % 3600 // 60}m | latency {latency_text} | "
+        f"{len(active)} active request(s) | {len(registry)} system listener(s)",
+        f"Protections: {len(enabled)}/{len(SETUP_LABELS)} scopes on"
+        + (f"; off: {', '.join(disabled)}" if disabled else ""),
+        f"Core guards: {core_guards}",
+        f"Bot permissions: {permission_status}",
+        f"AI providers: {provider_status}",
+        f"Last AI reply: {last_llm.get('provider', 'none')} | saved command records: {len(memlog)}",
+        f"Storage: {', '.join(storage)}",
+        "Vision: image data is sent to the configured model; model vision support is provider-dependent.",
+        "Role hierarchy and per-channel permission overrides are not checked by this report.",
+    ])
+
+
 def setup_scopes(guild):
     cfg = load_security()
     all_scopes = cfg.setdefault("guild_scopes", {})
@@ -4582,6 +4670,11 @@ async def s_setup(i: discord.Interaction):
     await i.response.send_message(embed=setup_embed(i.guild), view=view, ephemeral=True)
 
 
+@slash("health", "Audit this server's protections, permissions, AI, and storage")
+async def s_health(i: discord.Interaction):
+    await _say(i, health_report(i.guild))
+
+
 @slash("sethome", "Set this chat as the home channel")
 async def s_sethome(i: discord.Interaction):
     cfg = load_security()
@@ -4598,7 +4691,7 @@ async def s_sessions(i: discord.Interaction):
 
 @slash("help", "Show available bot commands")
 async def s_help(i: discord.Interaction):
-    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
+    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/health` checks protections, permissions, AI, and storage; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
 
 
 @slash("badword", "Manage this server's automod blocked words",
@@ -4892,7 +4985,7 @@ async def s_commands(i: discord.Interaction):
         "**Talk to it:** `/listen` turns on replies to your messages until `/dontlisten`; type `listen <request>` or use `/ask` for one request (attach an image to inspect it). `/demote @member` moves someone down one safe rank.\n"
         "**Messages:** `/say text` posts in the current channel; `/dm member text` privately messages one selected member.\n"
         "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
-        "**Setup:** `/setup` per-server moderation scopes, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
+        "**Setup:** `/setup` per-server moderation scopes, `/health` audit protections and bot readiness, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
         "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"
         "**More systems:** `/voicemod on|off|status`, `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
         "**MCP:** `/mcp` (list, reload, tools, add, remove), `listen mcp add <name> <command or url>`, `listen mcp call <server>.<tool> {json}`\n"
