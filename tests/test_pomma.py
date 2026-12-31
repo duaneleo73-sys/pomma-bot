@@ -346,7 +346,7 @@ class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
         image = types.SimpleNamespace(
             content_type="image/png",
             size=1024,
-            url="https://cdn.discordapp.com/attachments/1/image.png",
+            read=AsyncMock(return_value=b"sample image bytes"),
         )
         message = types.SimpleNamespace(
             guild=types.SimpleNamespace(id=100),
@@ -366,16 +366,21 @@ class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "A cat.")
         self.assertEqual(content[0], {"type": "text", "text": "server context\n\nOwner: what is in this picture?"})
         self.assertEqual(content[1]["type"], "image_url")
-        self.assertEqual(content[1]["image_url"]["url"], image.url)
+        self.assertEqual(
+            content[1]["image_url"]["url"],
+            "data:image/png;base64,c2FtcGxlIGltYWdlIGJ5dGVz",
+        )
+        image.read.assert_awaited_once_with()
 
-    def test_vision_content_rejects_oversized_images(self):
+    async def test_vision_content_rejects_oversized_images(self):
         image = types.SimpleNamespace(
             content_type="image/jpeg",
             size=bot.MAX_VISION_IMAGE_BYTES + 1,
-            url="https://cdn.discordapp.com/attachments/1/image.jpg",
+            read=AsyncMock(),
         )
         with self.assertRaisesRegex(ValueError, "8 MB or smaller"):
-            bot._vision_content(types.SimpleNamespace(attachments=[image]), "Describe it.")
+            await bot._vision_content(types.SimpleNamespace(attachments=[image]), "Describe it.")
+        image.read.assert_not_awaited()
 
     def test_remember_persists_channel_identity(self):
         memory = {}

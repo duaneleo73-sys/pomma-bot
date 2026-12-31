@@ -16,6 +16,7 @@ OWNER_IDS user can trigger it. By default it runs safe things and asks "yes" (in
 """
 import ast
 import asyncio
+import base64
 import builtins
 import datetime
 import html
@@ -3503,9 +3504,10 @@ async def warmup():
 VISION_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
 MAX_VISION_IMAGES = 4
 MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_VISION_TOTAL_BYTES = 16 * 1024 * 1024
 
 
-def _vision_content(msg, text):
+async def _vision_content(msg, text):
     images = []
     for attachment in getattr(msg, "attachments", ()) or ():
         content_type = (getattr(attachment, "content_type", None)
@@ -3513,18 +3515,27 @@ def _vision_content(msg, text):
                         or "").lower()
         if content_type not in VISION_IMAGE_TYPES:
             continue
-        if getattr(attachment, "size", 0) > MAX_VISION_IMAGE_BYTES:
+        size = getattr(attachment, "size", 0) or 0
+        if size > MAX_VISION_IMAGE_BYTES:
             raise ValueError("Images must be 8 MB or smaller.")
-        url = getattr(attachment, "url", "")
-        if not isinstance(url, str) or not url.startswith("https://"):
-            raise ValueError("I couldn't read the attached image from Discord.")
-        images.append(url)
+        images.append((attachment, content_type))
     if len(images) > MAX_VISION_IMAGES:
         raise ValueError(f"I can inspect up to {MAX_VISION_IMAGES} images at a time.")
+    if sum(getattr(attachment, "size", 0) or 0 for attachment, _ in images) > MAX_VISION_TOTAL_BYTES:
+        raise ValueError("The combined image size must be 16 MB or smaller.")
     if not images:
         return text
     content = [{"type": "text", "text": text}]
-    content.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
+    total_bytes = 0
+    for attachment, content_type in images:
+        image_bytes = await attachment.read()
+        if len(image_bytes) > MAX_VISION_IMAGE_BYTES:
+            raise ValueError("Images must be 8 MB or smaller.")
+        total_bytes += len(image_bytes)
+        if total_bytes > MAX_VISION_TOTAL_BYTES:
+            raise ValueError("The combined image size must be 16 MB or smaller.")
+        image_url = f"data:{content_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        content.append({"type": "image_url", "image_url": {"url": image_url}})
     return content
 
 
@@ -3532,7 +3543,7 @@ async def agent(msg: discord.Message, request: str) -> str:
     ctx = server_context(msg.guild)
     memory_key = conversation_key(msg.guild.id, msg.channel.id)
     mem = [{"role": m["role"], "content": m["content"][:900]} for m in history.get(memory_key, [])[-6:]]
-    user_turn = {"role": "user", "content": _vision_content(msg, f"{ctx}\n\nOwner: {request}")}
+    user_turn = {"role": "user", "content": await _vision_content(msg, f"{ctx}\n\nOwner: {request}")}
     has_images = isinstance(user_turn["content"], list)
     extra_prompt = "".join(_f(request) for _f in PROMPT_HOOKS)
     trained_notes = skill_context(request)
