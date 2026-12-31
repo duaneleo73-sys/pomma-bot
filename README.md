@@ -102,12 +102,16 @@ The example config uses Gemini Helium and Hydrogen for chat, with Groq chat back
 `LLMn_ROLE=chat|code|both` keeps code-only models out of chat and
 automod link checks. Free endpoints can be rate-limited or unavailable; Pomma tries the next eligible provider.
 OpenRouter receives the prompts sent to its model, so only configure it if you are comfortable sending those
-requests to that service. Put provider keys in the host's private `.env` or environment settings, never in chat
+requests to that service. Image attachments sent with `/ask` or while listening are also passed to the configured
+vision-capable model. Put provider keys in the host's private `.env` or environment settings, never in chat
 or a committed file. If a model name stops working, check the provider's current catalog.
 
 ## Slash commands
 Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /erase, /retry, /history, /systems,
 /remove_system, /context, /compress, /debug, /agents, /bg, /btw, /restart, /commands.
+Use `/ask`'s optional `image` field to ask about a picture, or attach an image to a message while `/listen` is active.
+Pomma supports PNG, JPEG, WebP, and GIF images up to 8 MB, with at most four images per request. Image understanding
+requires an image-capable configured model.
 `/say text` posts a message in the current channel; `/dm member text` sends a DM to one selected member.
 Both are owner-only, allow one message of up to 2,000 characters, and suppress mention notifications.
 Most slash commands only work for the users in OWNER_IDS. `/appeal` is available to members with an active timeout so they can request a review. When you invite the bot, tick BOTH the `bot` and

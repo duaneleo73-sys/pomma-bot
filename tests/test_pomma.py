@@ -198,6 +198,42 @@ class TestSayCommands(unittest.IsolatedAsyncioTestCase):
             interaction.followup.send.assert_awaited_once_with(expected, ephemeral=True)
 
 
+class TestAskImages(unittest.IsolatedAsyncioTestCase):
+    async def test_ask_passes_optional_image_to_processing(self):
+        image = types.SimpleNamespace(content_type="image/png")
+        interaction = types.SimpleNamespace(
+            guild=FakeGuild(),
+            channel=types.SimpleNamespace(id=200),
+            user=types.SimpleNamespace(id=1),
+            response=types.SimpleNamespace(defer=AsyncMock()),
+            followup=types.SimpleNamespace(send=AsyncMock()),
+        )
+        with patch.object(bot, "process", new=AsyncMock(return_value="A cat.")) as process:
+            await bot.client.tree.get_command("ask").callback(interaction, "Describe this.", image)
+
+        ctx = process.await_args.args[0]
+        self.assertEqual(ctx.attachments, [image])
+        self.assertEqual(process.await_args.args[1], "Describe this.")
+        interaction.followup.send.assert_awaited_once_with("A cat.")
+
+    async def test_listen_responds_to_an_image_only_message(self):
+        image = types.SimpleNamespace(content_type="image/jpeg")
+        message = types.SimpleNamespace(
+            author=types.SimpleNamespace(id=next(iter(bot.OWNER_IDS)), bot=False),
+            guild=types.SimpleNamespace(id=100),
+            channel=types.SimpleNamespace(id=200),
+            content="",
+            attachments=[image],
+        )
+        process = AsyncMock(return_value="A cat.")
+        with patch.object(bot, "listening_mode_enabled", return_value=True), patch.object(
+            bot, "process", new=process
+        ), patch.object(bot, "send_long", new=AsyncMock()):
+            await bot.on_message(message)
+
+        process.assert_awaited_once_with(message, "Describe the attached image(s).")
+
+
 class TestMessageChanges(unittest.IsolatedAsyncioTestCase):
     async def test_records_and_shows_edits_and_deletions(self):
         class Author:
@@ -305,6 +341,41 @@ class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
         prompt = "\n".join(entry["content"] for entry in llm.await_args.args[0])
         self.assertIn("current channel detail", prompt)
         self.assertNotIn("unrelated channel detail", prompt)
+
+    async def test_agent_sends_attached_image_to_vision_model(self):
+        image = types.SimpleNamespace(
+            content_type="image/png",
+            size=1024,
+            url="https://cdn.discordapp.com/attachments/1/image.png",
+        )
+        message = types.SimpleNamespace(
+            guild=types.SimpleNamespace(id=100),
+            channel=types.SimpleNamespace(id=200),
+            attachments=[image],
+        )
+        with patch.object(bot, "history", {}), patch.object(
+            bot, "server_context", return_value="server context"
+        ), patch.object(bot, "PROMPT_HOOKS", []), patch.object(
+            bot, "skill_context", return_value=""
+        ), patch.object(bot, "llm_chat", new=AsyncMock(return_value="A cat.")) as llm, patch.object(
+            bot, "remember"
+        ):
+            result = await bot.agent(message, "what is in this picture?")
+
+        content = llm.await_args.args[0][-1]["content"]
+        self.assertEqual(result, "A cat.")
+        self.assertEqual(content[0], {"type": "text", "text": "server context\n\nOwner: what is in this picture?"})
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertEqual(content[1]["image_url"]["url"], image.url)
+
+    def test_vision_content_rejects_oversized_images(self):
+        image = types.SimpleNamespace(
+            content_type="image/jpeg",
+            size=bot.MAX_VISION_IMAGE_BYTES + 1,
+            url="https://cdn.discordapp.com/attachments/1/image.jpg",
+        )
+        with self.assertRaisesRegex(ValueError, "8 MB or smaller"):
+            bot._vision_content(types.SimpleNamespace(attachments=[image]), "Describe it.")
 
     def test_remember_persists_channel_identity(self):
         memory = {}
