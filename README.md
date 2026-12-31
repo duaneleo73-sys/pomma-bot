@@ -108,7 +108,7 @@ or a committed file. If a model name stops working, check the provider's current
 
 ## Slash commands
 Type `/` in your server. /ask, /approve, /deny, /approvals, /model, /reset, /erase, /retry, /history, /systems,
-/remove_system, /context, /compress, /debug, /health, /agents, /bg, /btw, /restart, /commands.
+/remove_system, /context, /compress, /debug, /health, /lockdown, /agents, /bg, /btw, /restart, /commands.
 Use `/ask`'s optional `image` field to ask about a picture, or attach an image to a message while `/listen` is active.
 Pomma supports PNG, JPEG, WebP, and GIF images up to 8 MB, with at most four images per request. Image understanding
 requires an image-capable configured model.
@@ -117,6 +117,11 @@ permissions, AI provider eligibility/backoff, runtime status, and local state-di
 server settings; role hierarchy and per-channel overrides still need to be checked separately.
 `/say text` posts a message in the current channel; `/dm member text` sends a DM to one selected member.
 Both are owner-only, allow one message of up to 2,000 characters, and suppress mention notifications.
+For a temporary, restart-safe emergency lock, the owner-only `/lockdown` command supports `action:start minutes:30`,
+`action:status`, and `action:end`. It locks `@everyone` from posting or opening threads in text/forum channels,
+saves each channel's previous permission values, locks new channels created during the incident, and restores the
+saved values automatically after 1–1,440 minutes. Staff role overrides remain effective. It won't start while an
+automatic raid shield is already active.
 Most slash commands only work for the users in OWNER_IDS. `/appeal` is available to members with an active timeout so they can request a review. When you invite the bot, tick BOTH the `bot` and
 `applications.commands` scopes (OAuth2 > URL Generator), or the slash commands won't show up.
 /approvals and /model changes are saved in settings.json and survive restarts.

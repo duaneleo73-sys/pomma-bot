@@ -1951,9 +1951,14 @@ async def setup():
                 record = all_shields.get(str(guild.id), {})
                 if not record.get("active"):
                     return
-                delay = float(record.get("until", 0)) - time.time()
+                current_until = float(record.get("until", 0))
+                lockdowns = load_state("manual_lockdown", {})
+                lockdown = lockdowns.get(str(guild.id), {}) if isinstance(lockdowns, dict) else {}
+                lockdown_until = lockdown.get("until", 0) if isinstance(lockdown, dict) and lockdown.get("active") else 0
+                deadline = max(current_until, float(lockdown_until or 0))
+                delay = deadline - time.time()
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(min(delay, 10) if lockdown_until else delay)
                     continue
                 jobs = []
                 for channel_id, saved in record.get("channels", {}).items():
@@ -4575,6 +4580,7 @@ def health_report(guild):
         f"Protections: {len(enabled)}/{len(SETUP_LABELS)} scopes on"
         + (f"; off: {', '.join(disabled)}" if disabled else ""),
         f"Core guards: {core_guards}",
+        f"Manual lockdown: {'active' if _manual_lockdown_active(guild) else 'inactive'}",
         f"Bot permissions: {permission_status}",
         f"AI providers: {provider_status}",
         f"Last AI reply: {last_llm.get('provider', 'none')} | saved command records: {len(memlog)}",
@@ -4582,6 +4588,12 @@ def health_report(guild):
         "Vision: image data is sent to the configured model; model vision support is provider-dependent.",
         "Role hierarchy and per-channel permission overrides are not checked by this report.",
     ])
+
+
+def _manual_lockdown_active(guild):
+    states = load_state("manual_lockdown", {})
+    record = states.get(str(guild.id), {}) if isinstance(states, dict) else {}
+    return bool(isinstance(record, dict) and record.get("active"))
 
 
 def setup_scopes(guild):
@@ -4691,7 +4703,7 @@ async def s_sessions(i: discord.Interaction):
 
 @slash("help", "Show available bot commands")
 async def s_help(i: discord.Interaction):
-    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/health` checks protections, permissions, AI, and storage; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
+    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/health` checks protections, permissions, AI, and storage; `/lockdown` temporarily locks and restores the server; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
 
 
 @slash("badword", "Manage this server's automod blocked words",
@@ -4984,7 +4996,7 @@ async def s_commands(i: discord.Interaction):
     await _say(i,
         "**Talk to it:** `/listen` turns on replies to your messages until `/dontlisten`; type `listen <request>` or use `/ask` for one request (attach an image to inspect it). `/demote @member` moves someone down one safe rank.\n"
         "**Messages:** `/say text` posts in the current channel; `/dm member text` privately messages one selected member.\n"
-        "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
+        "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots), `/lockdown` temporary timed lockdown\n"
         "**Setup:** `/setup` per-server moderation scopes, `/health` audit protections and bot readiness, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
         "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"
         "**More systems:** `/voicemod on|off|status`, `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
@@ -5049,7 +5061,7 @@ except Exception:
     print("extras.py failed to load; the bot continues without it.")
 
 
-for _ext in ("modcases", "tickets", "backup_restore", "giveaways"):
+for _ext in ("modcases", "tickets", "backup_restore", "giveaways", "lockdown"):
     try:
         __import__(_ext).init(globals())
     except Exception:
