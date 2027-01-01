@@ -105,7 +105,8 @@ def _load_providers():
             out.append({"name": prefix, "base": base.rstrip("/"), "model": model,
                         "key": os.environ.get(f"{prefix}_API_KEY", ""),
                         "code_model": os.environ.get(f"{prefix}_CODE_MODEL", ""),
-                        "role": os.environ.get(f"{prefix}_ROLE", "both").lower()})
+                        "role": os.environ.get(f"{prefix}_ROLE", "both").lower(),
+                        "vision": os.environ.get(f"{prefix}_VISION", "").lower() in ("1", "true", "yes", "on")})
     return out
 
 
@@ -927,7 +928,10 @@ async def _post(p, payload):
 
 async def _call_provider(p, messages, code, max_tokens):
     t0 = time.time()
-    model = p["code_model"] if code and p["code_model"] else p["model"]
+    has_images = _messages_have_images(messages)
+    model = p["model"]
+    if code and p["code_model"] and not has_images:
+        model = p["code_model"]
     payload = {"model": model, "messages": messages, "temperature": 0.1}
     gemini = "generativelanguage" in p["base"]
     if max_tokens:
@@ -970,6 +974,25 @@ async def _call_provider(p, messages, code, max_tokens):
     raise err
 
 
+def _messages_have_images(messages):
+    return any(
+        isinstance(message.get("content"), list)
+        and any(isinstance(part, dict) and part.get("type") == "image_url" for part in message["content"])
+        for message in messages
+        if isinstance(message, dict)
+    )
+
+
+def _supports_vision(provider, code=False, image_input=False):
+    model = (
+        provider["model"]
+        if image_input or not code or not provider.get("code_model")
+        else provider["code_model"]
+    )
+    model = model.lower()
+    return bool(provider.get("vision")) or model.startswith(("gemini-", "google/gemini-"))
+
+
 def _note_failure(p, e, errors):
     errors.append(str(e)[:170] or type(e).__name__)
     fail_log[p["name"]] = (time.time(), str(e)[:170] or type(e).__name__)
@@ -988,6 +1011,17 @@ async def llm_chat(messages, model=None, max_tokens=None, code=False, avoid=None
         raise RuntimeError("No AI configured. Set LLM_MODEL (and LLM_BASE_URL) in .env.")
     role = "code" if code else "chat"
     pool = [p for p in PROVIDERS if p["role"] in ("both", role)] or list(PROVIDERS)
+    has_images = _messages_have_images(messages)
+    if has_images:
+        vision_pool = [p for p in pool if _supports_vision(p, code, image_input=True)]
+        if not vision_pool:
+            vision_pool = [p for p in PROVIDERS if _supports_vision(p, code, image_input=True)]
+        if not vision_pool:
+            raise RuntimeError(
+                "No configured model supports image input. Use a Gemini model or set LLMx_VISION=1 "
+                "for a provider/model that supports OpenAI-style image_url input."
+            )
+        pool = vision_pool
     now = time.time()
     ready = [p for p in pool if cool.get(p["name"], 0) <= now] or pool
     if avoid:                                      # a retry: prefer a different model than the one that just failed
@@ -4572,6 +4606,11 @@ def health_report(guild):
     for label, path in (("state", STATE_DIR), ("memory", MEMORY_FILE.parent)):
         access_path = path if path.exists() else path.parent
         storage.append(f"{label}={'writable' if os.access(access_path, os.W_OK) else 'not writable'}")
+    vision_providers = [f"{provider['name']} {provider['model']}"
+                        for provider in PROVIDERS if _supports_vision(provider)]
+    vision_status = ", ".join(vision_providers) or (
+        "none configured (Gemini is automatic; set LLMx_VISION=1 for compatible models)"
+    )
 
     return "\n".join([
         f"**Pomma health — {discord.utils.escape_markdown(guild.name)}**",
@@ -4585,7 +4624,7 @@ def health_report(guild):
         f"AI providers: {provider_status}",
         f"Last AI reply: {last_llm.get('provider', 'none')} | saved command records: {len(memlog)}",
         f"Storage: {', '.join(storage)}",
-        "Vision: image data is sent to the configured model; model vision support is provider-dependent.",
+        f"Vision providers: {vision_status}",
         "Role hierarchy and per-channel permission overrides are not checked by this report.",
     ])
 

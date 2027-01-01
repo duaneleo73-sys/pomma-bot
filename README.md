@@ -103,7 +103,9 @@ The example config uses Gemini Helium and Hydrogen for chat, with Groq chat back
 automod link checks. Free endpoints can be rate-limited or unavailable; Pomma tries the next eligible provider.
 OpenRouter receives the prompts sent to its model, so only configure it if you are comfortable sending those
 requests to that service. Image attachments sent with `/ask` or while listening are also passed to the configured
-vision-capable model. Put provider keys in the host's private `.env` or environment settings, never in chat
+vision-capable model. Gemini models are detected automatically; for another model that accepts OpenAI-compatible
+`image_url` input, set its provider's `LLMx_VISION=1`. Image requests skip models not marked as vision-capable.
+Put provider keys in the host's private `.env` or environment settings, never in chat
 or a committed file. If a model name stops working, check the provider's current catalog.
 
 ## Slash commands

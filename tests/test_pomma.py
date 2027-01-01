@@ -74,8 +74,20 @@ class TestCompileAndPlugins(unittest.TestCase):
         )
         self.assertEqual(chat_providers[0]["model"], "gemini-helium")
         self.assertEqual(chat_providers[1]["model"], "gemini-4-hydrogen")
+        self.assertTrue(bot._supports_vision(chat_providers[0]))
         self.assertEqual(code_providers[0]["model"], "z-ai/glm-5.3:free")
         self.assertEqual(code_providers[1]["model"], "openai/gpt-oss-120b")
+        self.assertFalse(code_providers[0]["vision"])
+
+    def test_provider_can_explicitly_enable_vision_support(self):
+        with patch.dict(os.environ, {
+            "LLM_MODEL": "custom-vision-model",
+            "LLM_BASE_URL": "https://provider.example/v1",
+            "LLM_VISION": "1",
+        }, clear=True):
+            provider = bot._load_providers()[0]
+
+        self.assertTrue(bot._supports_vision(provider))
 
     def test_checked_in_settings_do_not_override_provider_models(self):
         settings = json.loads((ROOT / "settings.json").read_text())
@@ -266,6 +278,7 @@ class TestHealthReport(unittest.TestCase):
         self.assertIn("Core guards: antinuke=not loaded", report)
         self.assertIn("Missing: Manage Messages, Moderate Members", report)
         self.assertIn("No AI providers configured.", report)
+        self.assertIn("Vision providers: none configured", report)
         self.assertIn("state=writable, memory=writable", report)
         save_security.assert_not_called()
 
@@ -545,6 +558,64 @@ class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
             "data:image/png;base64,c2FtcGxlIGltYWdlIGJ5dGVz",
         )
         image.read.assert_awaited_once_with()
+
+    async def test_llm_chat_routes_images_only_to_vision_capable_models(self):
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        providers = [
+            {"name": "text-chat", "role": "chat", "model": "openai/gpt-oss-20b", "code_model": "", "vision": False},
+            {"name": "gemini", "role": "code", "model": "gemini-helium", "code_model": "", "vision": False},
+        ]
+        with patch.object(bot, "PROVIDERS", providers), patch.object(
+            bot, "cool", {}
+        ), patch.object(bot, "LLM_RACE", False), patch.object(
+            bot, "_call_provider", new=AsyncMock(return_value="A cat.")
+        ) as call:
+            result = await bot.llm_chat(messages)
+
+        self.assertEqual(result, "A cat.")
+        self.assertEqual(call.await_args.args[0]["name"], "gemini")
+
+    async def test_llm_chat_rejects_images_when_only_text_models_are_configured(self):
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        providers = [
+            {"name": "glm", "role": "code", "model": "z-ai/glm-5.3:free", "code_model": "", "vision": False},
+            {"name": "gpt-oss", "role": "code", "model": "openai/gpt-oss-120b", "code_model": "", "vision": False},
+        ]
+        with patch.object(bot, "PROVIDERS", providers), patch.object(
+            bot, "_call_provider", new=AsyncMock()
+        ) as call:
+            with self.assertRaisesRegex(RuntimeError, "No configured model supports image input"):
+                await bot.llm_chat(messages)
+
+        call.assert_not_awaited()
+
+    async def test_image_requests_use_the_provider_vision_model_instead_of_code_override(self):
+        provider = {
+            "name": "gemini",
+            "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": "gemini-helium",
+            "code_model": "openai/gpt-oss-120b",
+            "key": "test-key",
+        }
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        response = (200, {"choices": [{"message": {"content": "A cat."}}]}, "")
+        with patch.object(bot, "_post", new=AsyncMock(side_effect=[response, response])) as post:
+            await bot._call_provider(provider, messages, code=True, max_tokens=50)
+            await bot._call_provider(provider, [{"role": "user", "content": "Write code."}], code=True, max_tokens=50)
+
+        self.assertEqual(
+            [call.args[1]["model"] for call in post.await_args_list],
+            ["gemini-helium", "openai/gpt-oss-120b"],
+        )
 
     async def test_vision_content_rejects_oversized_images(self):
         image = types.SimpleNamespace(
