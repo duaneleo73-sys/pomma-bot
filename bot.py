@@ -2388,7 +2388,7 @@ async def setup():
     INVITE_RE = re.compile(r"(discord\\.gg/|discord(?:app)?\\.com/invite/)\\S+", re.I)
     SCAM_RE = re.compile(r"(free\\s*nitro|steam\\s*gift|claim\\s*nitro|dlscord\\.|disc0rd\\.|grabify\\.link|iplogger\\.org)", re.I)
     URL_RE = re.compile(r"(?:https?://|www\\.)[^\\s<>]+|(?<![\\w@])(?:[a-z0-9-]+\\.)+[a-z]{2,}(?:/[^\\s<>]*)?", re.I)
-    GIF_RE = re.compile(r"(?:tenor\\.com/view/|giphy\\.com/gifs?/|\\.gif(?:\\?|$))", re.I)
+    GIF_RE = re.compile(r"(?:tenor\\.com/view/|giphy\\.com/gifs?/|\\.gif(?:[?#]|$))", re.I)
     LINK_SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "cutt.ly", "is.gd", "rebrand.ly", "shorturl.at", "rb.gy"}
     spam_windows = {}  # (guild_id, user_id, channel_id) -> [(timestamp, message)]
     cross_post_windows = {}  # (guild_id, user_id) -> [(timestamp, message, normalized text)]
@@ -2523,7 +2523,7 @@ async def setup():
                 to_dict = getattr(embed, "to_dict", None)
                 embed_data = to_dict() if callable(to_dict) else {"url": getattr(embed, "url", None)}
                 links.extend(extract_links(flatten_strings(embed_data)))
-            links = list(dict.fromkeys(links))
+            links = [link for link in dict.fromkeys(links) if not GIF_RE.search(link)]
             analysis_text = "\\n".join(part for part in (text, *links) if part)
             if SCAM_RE.search(normalized_text) or any(SCAM_RE.search(url) for url in links):
                 await punish(message, "scam / phishing link")

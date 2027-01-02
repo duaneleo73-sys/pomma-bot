@@ -879,6 +879,80 @@ class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAutomod(unittest.IsolatedAsyncioTestCase):
+    async def test_gif_links_do_not_trigger_link_block_but_regular_links_still_do(self):
+        sources = (
+            ("plugins/automod.py", (ROOT / "plugins" / "automod.py").read_text()),
+            ("embedded automod", bot.AUTOMOD_CODE),
+        )
+        for filename, source in sources:
+            with self.subTest(source=filename):
+                registered = {}
+                saved = {}
+                cases = []
+                ai_check = AsyncMock(return_value=None)
+                active_scopes = {"link_block"}
+                namespace = {
+                    "discord": bot.discord,
+                    "asyncio": asyncio,
+                    "datetime": datetime,
+                    "time": bot.time,
+                    "re": bot.re,
+                    "unicodedata": bot.unicodedata,
+                    "on": lambda event, handler: registered.__setitem__(event, handler),
+                    "scope_enabled": lambda _guild, scope: scope in active_scopes,
+                    "is_trusted": lambda _guild, _user_id: False,
+                    "load_state": lambda name, default: saved.get(name, default),
+                    "save_state": lambda name, data: saved.__setitem__(name, data),
+                    "sec_log": AsyncMock(),
+                    "ai_spam_check": ai_check,
+                    "record_moderation_case": lambda *args: cases.append(args),
+                }
+                exec(compile(source, filename, "exec"), namespace)
+                await namespace["setup"]()
+
+                guild = types.SimpleNamespace(id=2002, name="Test Guild")
+                user = types.SimpleNamespace(
+                    id=78,
+                    bot=False,
+                    mention="<@78>",
+                    guild_permissions=types.SimpleNamespace(administrator=False),
+                    timeout=AsyncMock(),
+                    send=AsyncMock(),
+                )
+
+                def make_message(message_id, content):
+                    return types.SimpleNamespace(
+                        id=message_id,
+                        guild=guild,
+                        author=user,
+                        channel=types.SimpleNamespace(id=300, mention="<#300>"),
+                        content=content,
+                        embeds=[],
+                        attachments=[],
+                        mentions=[],
+                        delete=AsyncMock(),
+                    )
+
+                gif_message = make_message(101, "https://tenor.com/view/funny-cat-gif-12345")
+                await registered["message"](gif_message)
+                gif_message.delete.assert_not_awaited()
+                ai_check.assert_not_awaited()
+
+                regular_message = make_message(102, "https://example.com/offer")
+                await registered["message"](regular_message)
+                regular_message.delete.assert_awaited_once()
+                self.assertEqual(len(cases), 1)
+                self.assertIn("link blocked", cases[0][3])
+                ai_check.assert_awaited_once()
+
+                active_scopes.add("gif_block")
+                blocked_gif = make_message(103, "https://cdn.example.com/cat.gif#preview")
+                await registered["message"](blocked_gif)
+                blocked_gif.delete.assert_awaited_once()
+                self.assertEqual(len(cases), 2)
+                self.assertIn("GIF blocked", cases[1][3])
+                ai_check.assert_awaited_once()
+
     async def test_detects_near_duplicate_cross_channel_spam_with_hidden_unicode(self):
         registered = {}
         cases = []
