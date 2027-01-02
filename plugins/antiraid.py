@@ -44,9 +44,14 @@ async def setup():
                 record = all_shields.get(str(guild.id), {})
                 if not record.get("active"):
                     return
-                delay = float(record.get("until", 0)) - time.time()
+                current_until = float(record.get("until", 0))
+                lockdowns = load_state("manual_lockdown", {})
+                lockdown = lockdowns.get(str(guild.id), {}) if isinstance(lockdowns, dict) else {}
+                lockdown_until = lockdown.get("until", 0) if isinstance(lockdown, dict) and lockdown.get("active") else 0
+                deadline = max(current_until, float(lockdown_until or 0))
+                delay = deadline - time.time()
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(min(delay, 10) if lockdown_until else delay)
                     continue
                 jobs = []
                 for channel_id, saved in record.get("channels", {}).items():

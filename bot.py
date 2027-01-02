@@ -105,7 +105,8 @@ def _load_providers():
             out.append({"name": prefix, "base": base.rstrip("/"), "model": model,
                         "key": os.environ.get(f"{prefix}_API_KEY", ""),
                         "code_model": os.environ.get(f"{prefix}_CODE_MODEL", ""),
-                        "role": os.environ.get(f"{prefix}_ROLE", "both").lower()})
+                        "role": os.environ.get(f"{prefix}_ROLE", "both").lower(),
+                        "vision": os.environ.get(f"{prefix}_VISION", "").lower() in ("1", "true", "yes", "on")})
     return out
 
 
@@ -927,7 +928,10 @@ async def _post(p, payload):
 
 async def _call_provider(p, messages, code, max_tokens):
     t0 = time.time()
-    model = p["code_model"] if code and p["code_model"] else p["model"]
+    has_images = _messages_have_images(messages)
+    model = p["model"]
+    if code and p["code_model"] and not has_images:
+        model = p["code_model"]
     payload = {"model": model, "messages": messages, "temperature": 0.1}
     gemini = "generativelanguage" in p["base"]
     if max_tokens:
@@ -970,6 +974,25 @@ async def _call_provider(p, messages, code, max_tokens):
     raise err
 
 
+def _messages_have_images(messages):
+    return any(
+        isinstance(message.get("content"), list)
+        and any(isinstance(part, dict) and part.get("type") == "image_url" for part in message["content"])
+        for message in messages
+        if isinstance(message, dict)
+    )
+
+
+def _supports_vision(provider, code=False, image_input=False):
+    model = (
+        provider["model"]
+        if image_input or not code or not provider.get("code_model")
+        else provider["code_model"]
+    )
+    model = model.lower()
+    return bool(provider.get("vision")) or model.startswith(("gemini-", "google/gemini-"))
+
+
 def _note_failure(p, e, errors):
     errors.append(str(e)[:170] or type(e).__name__)
     fail_log[p["name"]] = (time.time(), str(e)[:170] or type(e).__name__)
@@ -988,6 +1011,17 @@ async def llm_chat(messages, model=None, max_tokens=None, code=False, avoid=None
         raise RuntimeError("No AI configured. Set LLM_MODEL (and LLM_BASE_URL) in .env.")
     role = "code" if code else "chat"
     pool = [p for p in PROVIDERS if p["role"] in ("both", role)] or list(PROVIDERS)
+    has_images = _messages_have_images(messages)
+    if has_images:
+        vision_pool = [p for p in pool if _supports_vision(p, code, image_input=True)]
+        if not vision_pool:
+            vision_pool = [p for p in PROVIDERS if _supports_vision(p, code, image_input=True)]
+        if not vision_pool:
+            raise RuntimeError(
+                "No configured model supports image input. Use a Gemini model or set LLMx_VISION=1 "
+                "for a provider/model that supports OpenAI-style image_url input."
+            )
+        pool = vision_pool
     now = time.time()
     ready = [p for p in pool if cool.get(p["name"], 0) <= now] or pool
     if avoid:                                      # a retry: prefer a different model than the one that just failed
@@ -1951,9 +1985,14 @@ async def setup():
                 record = all_shields.get(str(guild.id), {})
                 if not record.get("active"):
                     return
-                delay = float(record.get("until", 0)) - time.time()
+                current_until = float(record.get("until", 0))
+                lockdowns = load_state("manual_lockdown", {})
+                lockdown = lockdowns.get(str(guild.id), {}) if isinstance(lockdowns, dict) else {}
+                lockdown_until = lockdown.get("until", 0) if isinstance(lockdown, dict) and lockdown.get("active") else 0
+                deadline = max(current_until, float(lockdown_until or 0))
+                delay = deadline - time.time()
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(min(delay, 10) if lockdown_until else delay)
                     continue
                 jobs = []
                 for channel_id, saved in record.get("channels", {}).items():
@@ -4567,6 +4606,11 @@ def health_report(guild):
     for label, path in (("state", STATE_DIR), ("memory", MEMORY_FILE.parent)):
         access_path = path if path.exists() else path.parent
         storage.append(f"{label}={'writable' if os.access(access_path, os.W_OK) else 'not writable'}")
+    vision_providers = [f"{provider['name']} {provider['model']}"
+                        for provider in PROVIDERS if _supports_vision(provider)]
+    vision_status = ", ".join(vision_providers) or (
+        "none configured (Gemini is automatic; set LLMx_VISION=1 for compatible models)"
+    )
 
     return "\n".join([
         f"**Pomma health — {discord.utils.escape_markdown(guild.name)}**",
@@ -4575,13 +4619,20 @@ def health_report(guild):
         f"Protections: {len(enabled)}/{len(SETUP_LABELS)} scopes on"
         + (f"; off: {', '.join(disabled)}" if disabled else ""),
         f"Core guards: {core_guards}",
+        f"Manual lockdown: {'active' if _manual_lockdown_active(guild) else 'inactive'}",
         f"Bot permissions: {permission_status}",
         f"AI providers: {provider_status}",
         f"Last AI reply: {last_llm.get('provider', 'none')} | saved command records: {len(memlog)}",
         f"Storage: {', '.join(storage)}",
-        "Vision: image data is sent to the configured model; model vision support is provider-dependent.",
+        f"Vision providers: {vision_status}",
         "Role hierarchy and per-channel permission overrides are not checked by this report.",
     ])
+
+
+def _manual_lockdown_active(guild):
+    states = load_state("manual_lockdown", {})
+    record = states.get(str(guild.id), {}) if isinstance(states, dict) else {}
+    return bool(isinstance(record, dict) and record.get("active"))
 
 
 def setup_scopes(guild):
@@ -4691,7 +4742,7 @@ async def s_sessions(i: discord.Interaction):
 
 @slash("help", "Show available bot commands")
 async def s_help(i: discord.Interaction):
-    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/health` checks protections, permissions, AI, and storage; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
+    await _say(i, "Use `/listen` to have me respond to your messages until `/dontlisten`; `/ask` sends one request. `/say` posts text in this channel; `/dm` sends text to one selected member. Use `/demote` to move a member down the configured rank order. Use `/commands` to browse what I can do. `/setup` opens this server's moderation controls; `/health` checks protections, permissions, AI, and storage; `/lockdown` temporarily locks and restores the server; `/badword` manages blocked words; `/safedomain` manages link exceptions; `/appeal` submits an active-timeout appeal; `/sethome` sets the security-notice channel.")
 
 
 @slash("badword", "Manage this server's automod blocked words",
@@ -4984,7 +5035,7 @@ async def s_commands(i: discord.Interaction):
     await _say(i,
         "**Talk to it:** `/listen` turns on replies to your messages until `/dontlisten`; type `listen <request>` or use `/ask` for one request (attach an image to inspect it). `/demote @member` moves someone down one safe rank.\n"
         "**Messages:** `/say text` posts in the current channel; `/dm member text` privately messages one selected member.\n"
-        "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots)\n"
+        "**Security:** `/security` (antinuke, antibot, antiraid, whitelist, set log, ban bots), `/lockdown` temporary timed lockdown\n"
         "**Setup:** `/setup` per-server moderation scopes, `/health` audit protections and bot readiness, `/badword` manage blocked words, `/safedomain` manage safe link domains, `/appeal` appeal an active timeout, `/sethome` set the security-notice channel\n"
         "**Sessions:** `/sessions` recent commands, `/history` command history, `listen show the last edited/deleted messages`\n"
         "**More systems:** `/voicemod on|off|status`, `listen automod`, `listen modlog`, `listen welcome #ch`, `listen autorole @role`, `listen backup server`\n"
@@ -5049,7 +5100,7 @@ except Exception:
     print("extras.py failed to load; the bot continues without it.")
 
 
-for _ext in ("modcases", "tickets", "backup_restore", "giveaways"):
+for _ext in ("modcases", "tickets", "backup_restore", "giveaways", "lockdown"):
     try:
         __import__(_ext).init(globals())
     except Exception:

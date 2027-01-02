@@ -24,6 +24,7 @@ import bot
 import backup_restore
 import extras
 import giveaways
+import lockdown
 import modcases
 import tickets
 import voicemod
@@ -73,8 +74,20 @@ class TestCompileAndPlugins(unittest.TestCase):
         )
         self.assertEqual(chat_providers[0]["model"], "gemini-helium")
         self.assertEqual(chat_providers[1]["model"], "gemini-4-hydrogen")
+        self.assertTrue(bot._supports_vision(chat_providers[0]))
         self.assertEqual(code_providers[0]["model"], "z-ai/glm-5.3:free")
         self.assertEqual(code_providers[1]["model"], "openai/gpt-oss-120b")
+        self.assertFalse(code_providers[0]["vision"])
+
+    def test_provider_can_explicitly_enable_vision_support(self):
+        with patch.dict(os.environ, {
+            "LLM_MODEL": "custom-vision-model",
+            "LLM_BASE_URL": "https://provider.example/v1",
+            "LLM_VISION": "1",
+        }, clear=True):
+            provider = bot._load_providers()[0]
+
+        self.assertTrue(bot._supports_vision(provider))
 
     def test_checked_in_settings_do_not_override_provider_models(self):
         settings = json.loads((ROOT / "settings.json").read_text())
@@ -84,7 +97,7 @@ class TestCompileAndPlugins(unittest.TestCase):
         mods = [
             "bot.py", "extras.py", "modcases.py", "tickets.py",
             "backup_restore.py", "giveaways.py", "voicemod.py",
-            "modeldoctor.py", "selfcode.py", "mcp_client.py", "main.py",
+            "modeldoctor.py", "selfcode.py", "mcp_client.py", "main.py", "lockdown.py",
         ]
         for m in mods:
             p = ROOT / m
@@ -110,6 +123,9 @@ class TestRouting(unittest.TestCase):
 
     def test_health_slash_command_is_registered(self):
         self.assertIsNotNone(bot.client.tree.get_command("health"))
+
+    def test_lockdown_slash_command_is_registered(self):
+        self.assertIsNotNone(bot.client.tree.get_command("lockdown"))
 
     def test_erase_slash_command_is_registered(self):
         self.assertIsNotNone(bot.client.tree.get_command("erase"))
@@ -262,8 +278,147 @@ class TestHealthReport(unittest.TestCase):
         self.assertIn("Core guards: antinuke=not loaded", report)
         self.assertIn("Missing: Manage Messages, Moderate Members", report)
         self.assertIn("No AI providers configured.", report)
+        self.assertIn("Vision providers: none configured", report)
         self.assertIn("state=writable, memory=writable", report)
         save_security.assert_not_called()
+
+
+class TestLockdown(unittest.IsolatedAsyncioTestCase):
+    class Overwrite:
+        def __init__(self, **values):
+            self.__dict__.update(values)
+
+        def update(self, **values):
+            self.__dict__.update(values)
+
+    class Channel:
+        def __init__(self, guild, channel_id, **permissions):
+            self.guild = guild
+            self.id = channel_id
+            self.mention = f"<#{channel_id}>"
+            self.overwrite = TestLockdown.Overwrite(**permissions)
+
+        def overwrites_for(self, role):
+            return self.overwrite
+
+        async def set_permissions(self, role, overwrite, reason=None):
+            self.overwrite = overwrite
+
+    class Guild:
+        def __init__(self):
+            self.id = 901
+            self.default_role = object()
+            self.channels = []
+
+    def setUp(self):
+        self.state = {}
+        self.commands = {}
+        self.client = types.SimpleNamespace(extra={}, guilds=[])
+
+        def load_state(name, default=None):
+            return self.state.get(name, default)
+
+        def save_state(name, data):
+            self.state[name] = data
+
+        def slash(name, description, **params):
+            def register(callback):
+                self.commands[name] = callback
+                return callback
+            return register
+
+        lockdown._tasks.clear()
+        lockdown._locks.clear()
+        lockdown.init({
+            "client": self.client,
+            "registry": {},
+            "load_state": load_state,
+            "save_state": save_state,
+            "_lockable": lambda guild: guild.channels,
+            "run_parallel": bot.run_parallel,
+            "sec_log": AsyncMock(),
+            "slash": slash,
+        })
+
+    async def asyncTearDown(self):
+        for task in lockdown._tasks.values():
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        lockdown._tasks.clear()
+
+    async def test_timed_lockdown_preserves_permissions_and_locks_new_channels(self):
+        guild = self.Guild()
+        channel = self.Channel(
+            guild, 1, send_messages=None, send_messages_in_threads=True,
+            create_public_threads=True, create_private_threads=None,
+        )
+        guild.channels.append(channel)
+
+        result = await lockdown.start_lockdown(guild, 10)
+        self.assertIn("locked 1 channel(s)", result)
+        self.assertTrue(all(
+            getattr(channel.overwrite, key) is False
+            for key in ("send_messages", "send_messages_in_threads", "create_public_threads", "create_private_threads")
+        ))
+
+        new_channel = self.Channel(
+            guild, 2, send_messages=None, send_messages_in_threads=None,
+            create_public_threads=None, create_private_threads=None,
+        )
+        guild.channels.append(new_channel)
+        await lockdown._on_channel_create(new_channel)
+        self.assertIs(new_channel.overwrite.send_messages, False)
+
+        result = await lockdown.end_lockdown(guild)
+        self.assertIn("permissions were restored", result)
+        self.assertIsNone(channel.overwrite.send_messages)
+        self.assertIs(channel.overwrite.send_messages_in_threads, True)
+        self.assertIs(channel.overwrite.create_public_threads, True)
+        self.assertIsNone(new_channel.overwrite.send_messages)
+        self.assertNotIn(str(guild.id), self.state["manual_lockdown"])
+
+    async def test_manual_lockdown_does_not_overlap_automatic_raid_shield(self):
+        guild = self.Guild()
+        channel = self.Channel(guild, 1, send_messages=None, send_messages_in_threads=None,
+                               create_public_threads=None, create_private_threads=None)
+        guild.channels.append(channel)
+        self.state["raid_shield"] = {str(guild.id): {"active": True}}
+
+        result = await lockdown.start_lockdown(guild, 10)
+
+        self.assertIn("automatic raid shield is already active", result)
+        self.assertIsNone(channel.overwrite.send_messages)
+        self.assertNotIn("manual_lockdown", self.state)
+
+    async def test_new_channel_uses_raid_snapshot_during_manual_lockdown(self):
+        guild = self.Guild()
+        existing = self.Channel(guild, 1, send_messages=None, send_messages_in_threads=None,
+                                create_public_threads=None, create_private_threads=None)
+        guild.channels.append(existing)
+        await lockdown.start_lockdown(guild, 10)
+
+        new_channel = self.Channel(guild, 2, send_messages=False, send_messages_in_threads=False,
+                                   create_public_threads=False, create_private_threads=False)
+        guild.channels.append(new_channel)
+        self.state["raid_shield"] = {
+            str(guild.id): {
+                "active": True,
+                "channels": {str(new_channel.id): {
+                    "send_messages": True,
+                    "send_messages_in_threads": None,
+                    "create_public_threads": None,
+                    "create_private_threads": None,
+                }},
+            },
+        }
+        await lockdown._on_channel_create(new_channel)
+
+        await lockdown.end_lockdown(guild)
+        self.assertIs(new_channel.overwrite.send_messages, True)
 
 
 class TestMessageChanges(unittest.IsolatedAsyncioTestCase):
@@ -404,6 +559,64 @@ class TestConversationMemory(unittest.IsolatedAsyncioTestCase):
         )
         image.read.assert_awaited_once_with()
 
+    async def test_llm_chat_routes_images_only_to_vision_capable_models(self):
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        providers = [
+            {"name": "text-chat", "role": "chat", "model": "openai/gpt-oss-20b", "code_model": "", "vision": False},
+            {"name": "gemini", "role": "code", "model": "gemini-helium", "code_model": "", "vision": False},
+        ]
+        with patch.object(bot, "PROVIDERS", providers), patch.object(
+            bot, "cool", {}
+        ), patch.object(bot, "LLM_RACE", False), patch.object(
+            bot, "_call_provider", new=AsyncMock(return_value="A cat.")
+        ) as call:
+            result = await bot.llm_chat(messages)
+
+        self.assertEqual(result, "A cat.")
+        self.assertEqual(call.await_args.args[0]["name"], "gemini")
+
+    async def test_llm_chat_rejects_images_when_only_text_models_are_configured(self):
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        providers = [
+            {"name": "glm", "role": "code", "model": "z-ai/glm-5.3:free", "code_model": "", "vision": False},
+            {"name": "gpt-oss", "role": "code", "model": "openai/gpt-oss-120b", "code_model": "", "vision": False},
+        ]
+        with patch.object(bot, "PROVIDERS", providers), patch.object(
+            bot, "_call_provider", new=AsyncMock()
+        ) as call:
+            with self.assertRaisesRegex(RuntimeError, "No configured model supports image input"):
+                await bot.llm_chat(messages)
+
+        call.assert_not_awaited()
+
+    async def test_image_requests_use_the_provider_vision_model_instead_of_code_override(self):
+        provider = {
+            "name": "gemini",
+            "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": "gemini-helium",
+            "code_model": "openai/gpt-oss-120b",
+            "key": "test-key",
+        }
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]}]
+        response = (200, {"choices": [{"message": {"content": "A cat."}}]}, "")
+        with patch.object(bot, "_post", new=AsyncMock(side_effect=[response, response])) as post:
+            await bot._call_provider(provider, messages, code=True, max_tokens=50)
+            await bot._call_provider(provider, [{"role": "user", "content": "Write code."}], code=True, max_tokens=50)
+
+        self.assertEqual(
+            [call.args[1]["model"] for call in post.await_args_list],
+            ["gemini-helium", "openai/gpt-oss-120b"],
+        )
+
     async def test_vision_content_rejects_oversized_images(self):
         image = types.SimpleNamespace(
             content_type="image/jpeg",
@@ -478,6 +691,54 @@ class TestAISpamCheck(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAntiRaid(unittest.IsolatedAsyncioTestCase):
+    async def test_raid_shield_waits_for_manual_lockdown_to_end(self):
+        guild = types.SimpleNamespace(id=1003)
+        shield_state = {
+            "raid_shield": {str(guild.id): {"active": True, "until": bot.time.time() + 60, "channels": {}}},
+            "manual_lockdown": {str(guild.id): {"active": True, "until": bot.time.time() + 600}},
+        }
+        coroutines = []
+        sleep_delays = []
+
+        class FakeAsyncio:
+            CancelledError = asyncio.CancelledError
+
+            @staticmethod
+            def create_task(coroutine):
+                coroutines.append(coroutine)
+                return types.SimpleNamespace(done=lambda: False, cancel=lambda: None)
+
+            @staticmethod
+            async def sleep(delay):
+                sleep_delays.append(delay)
+                raise asyncio.CancelledError
+
+        namespace = {
+            "discord": bot.discord,
+            "asyncio": FakeAsyncio,
+            "datetime": datetime,
+            "time": bot.time,
+            "on": lambda *_args: None,
+            "client": types.SimpleNamespace(guilds=[guild]),
+            "load_security": lambda: {},
+            "scope_enabled": lambda *_args: False,
+            "is_trusted": lambda *_args: False,
+            "sec_log": AsyncMock(),
+            "load_state": lambda name, default: shield_state.get(name, default),
+            "save_state": lambda name, data: shield_state.__setitem__(name, data),
+            "run_parallel": AsyncMock(),
+            "lockable_channels": lambda _guild: [],
+        }
+        source = (ROOT / "plugins" / "antiraid.py").read_text()
+        exec(compile(source, "plugins/antiraid.py", "exec"), namespace)
+        await namespace["setup"]()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await coroutines[0]
+        self.assertEqual(sleep_delays, [10])
+        namespace["run_parallel"].assert_not_awaited()
+        self.assertIn('lockdowns = load_state("manual_lockdown", {})', bot.ANTIRAID_CODE)
+
     async def test_catches_mention_bursts_spread_across_messages(self):
         registered = {}
         namespace = {
